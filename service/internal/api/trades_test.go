@@ -196,6 +196,60 @@ func TestTrade_AcceptNonOfferedIs409(t *testing.T) {
 	}
 }
 
+func TestTrade_AcceptFundsDriftIs409(t *testing.T) {
+	h, _ := newHandler(t, true, 0)
+	router := partyRoutes(h)
+	item := releaseOne(t, router, "R1", `{"gp":100}`) // POOL: 100gp + one item
+	// Offer 80gp (+ the item) POOL→char1 — covered at offer time.
+	_, tr := postTrade(t, router,
+		`{"from":"POOL","to":"CHARACTER#1","item_ids":["`+item+`"],"coins":{"gp":80}}`)
+	// Drain POOL below 80 before accept (adjust -50 → POOL 50).
+	if rec := do(t, router, http.MethodPost, ledgerPath, `{"kind":"adjust","owner":"POOL","coins":{"gp":-50}}`); rec.Code != http.StatusCreated {
+		t.Fatalf("drain adjust = %d; body=%s", rec.Code, rec.Body)
+	}
+	// Accept now fails: POOL (50gp) can't cover 80gp → 409, nothing transferred.
+	rec := do(t, router, http.MethodPost, tradesPath+"/"+tr.ID+"/accept", "")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("accept over-drifted funds = %d, want 409; body=%s", rec.Code, rec.Body)
+	}
+	it, _ := h.cfg.Store.GetItem(context.Background(), "g1", item)
+	if it.Owner != model.OwnerPool {
+		t.Fatalf("item moved despite failed accept: owner=%q", it.Owner)
+	}
+	got, _, _ := h.cfg.Store.GetTrade(context.Background(), "g1", tr.ID)
+	if got.Status != model.TradeOffered {
+		t.Fatalf("trade status = %q, want still offered", got.Status)
+	}
+	ledger, _ := h.cfg.Store.ListLedger(context.Background(), "g1")
+	for _, e := range ledger {
+		if e.Kind == model.LedgerTrade {
+			t.Fatal("a trade ledger entry was created despite the failed accept")
+		}
+	}
+}
+
+func TestTrade_AcceptItemsOnlyNoLedgerEntry(t *testing.T) {
+	h, _ := newHandler(t, true, 0)
+	router := partyRoutes(h)
+	item := releaseOne(t, router, "R1", `{}`) // no coins; one POOL item
+	_, tr := postTrade(t, router,
+		`{"from":"POOL","to":"CHARACTER#1","item_ids":["`+item+`"],"coins":{}}`)
+	rec := do(t, router, http.MethodPost, tradesPath+"/"+tr.ID+"/accept", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("items-only accept = %d, want 200; body=%s", rec.Code, rec.Body)
+	}
+	it, _ := h.cfg.Store.GetItem(context.Background(), "g1", item)
+	if it.Owner != "CHARACTER#1" {
+		t.Fatalf("item not reassigned: owner=%q", it.Owner)
+	}
+	ledger, _ := h.cfg.Store.ListLedger(context.Background(), "g1")
+	for _, e := range ledger {
+		if e.Kind == model.LedgerTrade {
+			t.Fatal("items-only accept must not create a trade ledger entry")
+		}
+	}
+}
+
 func TestTrade_AcceptItemNoLongerOwnedByFromIs409(t *testing.T) {
 	h, _ := newHandler(t, true, 0)
 	router := partyRoutes(h)

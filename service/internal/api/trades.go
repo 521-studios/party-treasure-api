@@ -109,8 +109,14 @@ func (h *handler) acceptTrade(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Re-validate: items must still exist and be owned by `from`; `from` must still
-	// cover the coins. Any drift since the offer makes the trade no longer valid.
-	if _, err := h.checkItemsOwnedBy(r.Context(), gameID, trade.ItemIDs, trade.From); err != nil {
+	// cover the coins. Genuine drift (item missing/moved) is a 409; a store failure
+	// must stay a 500 so a client treating 409 as "stale, don't retry" can't abandon
+	// a valid trade over a transient blip.
+	if code, err := h.checkItemsOwnedBy(r.Context(), gameID, trade.ItemIDs, trade.From); err != nil {
+		if code == http.StatusInternalServerError {
+			writeJSON(w, code, errBody(err.Error()))
+			return
+		}
 		writeJSON(w, http.StatusConflict, errBody("trade no longer valid: "+err.Error()))
 		return
 	}
