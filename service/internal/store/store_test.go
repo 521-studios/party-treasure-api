@@ -1,0 +1,172 @@
+package store
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/521studios/party-treasure-api/internal/model"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+)
+
+// fakeDynamo is an in-memory DynamoAPI keyed by "pk\x00sk".
+type fakeDynamo struct {
+	items map[string]map[string]types.AttributeValue
+}
+
+func newFake() *fakeDynamo {
+	return &fakeDynamo{items: map[string]map[string]types.AttributeValue{}}
+}
+
+func s(av types.AttributeValue) string { return av.(*types.AttributeValueMemberS).Value }
+
+func compositeKey(k map[string]types.AttributeValue) string {
+	return s(k["pk"]) + "\x00" + s(k["sk"])
+}
+
+func (f *fakeDynamo) PutItem(_ context.Context, in *dynamodb.PutItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
+	f.items[compositeKey(in.Item)] = in.Item
+	return &dynamodb.PutItemOutput{}, nil
+}
+
+func (f *fakeDynamo) GetItem(_ context.Context, in *dynamodb.GetItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
+	return &dynamodb.GetItemOutput{Item: f.items[compositeKey(in.Key)]}, nil
+}
+
+func (f *fakeDynamo) DeleteItem(_ context.Context, in *dynamodb.DeleteItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
+	delete(f.items, compositeKey(in.Key))
+	return &dynamodb.DeleteItemOutput{}, nil
+}
+
+func (f *fakeDynamo) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
+	pk := s(in.ExpressionAttributeValues[":pk"])
+	skPrefix := s(in.ExpressionAttributeValues[":sk"])
+	var out []map[string]types.AttributeValue
+	for _, item := range f.items {
+		if s(item["pk"]) == pk && strings.HasPrefix(s(item["sk"]), skPrefix) {
+			out = append(out, item)
+		}
+	}
+	return &dynamodb.QueryOutput{Items: out}, nil
+}
+
+func sampleItem(id string) model.Item {
+	return model.Item{
+		ID:          id,
+		Ref:         model.ContentRef{GameID: "Weapons:1"},
+		Name:        "Longsword",
+		Qty:         1,
+		Masked:      true,
+		MaskLabel:   "a plain sword",
+		Owner:       model.OwnerPool,
+		SalePercent: 50,
+		SaleClass:   model.SaleNormal,
+		Status:      model.StatusHeld,
+		History:     []model.ItemEvent{{At: time.Now().UTC().Truncate(time.Second), Kind: "released"}},
+	}
+}
+
+func TestStore_ItemRoundTripAndListScoped(t *testing.T) {
+	st := New(newFake(), "t")
+	ctx := context.Background()
+
+	if err := st.PutItem(ctx, "g1", sampleItem("ITEMA")); err != nil {
+		t.Fatalf("PutItem: %v", err)
+	}
+	if err := st.PutItem(ctx, "g1", sampleItem("ITEMB")); err != nil {
+		t.Fatalf("PutItem: %v", err)
+	}
+	if err := st.PutItem(ctx, "g2", sampleItem("ITEMC")); err != nil { // other party
+		t.Fatalf("PutItem: %v", err)
+	}
+
+	items, err := st.ListItems(ctx, "g1")
+	if err != nil {
+		t.Fatalf("ListItems: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("ListItems = %d, want 2 (must not leak the other party)", len(items))
+	}
+	// Sorted by id.
+	if items[0].ID != "ITEMA" || items[1].ID != "ITEMB" {
+		t.Fatalf("ListItems not id-sorted: %v, %v", items[0].ID, items[1].ID)
+	}
+}
+
+func TestStore_ListItemsEmptyIsNonNil(t *testing.T) {
+	got, err := New(newFake(), "t").ListItems(context.Background(), "nobody")
+	if err != nil {
+		t.Fatalf("ListItems: %v", err)
+	}
+	if got == nil {
+		t.Fatal("ListItems returned nil; must be non-nil so it encodes as []")
+	}
+}
+
+func TestStore_PartyRoundTripAndNotFound(t *testing.T) {
+	st := New(newFake(), "t")
+	ctx := context.Background()
+
+	if _, err := st.GetParty(ctx, "g1"); err != ErrNotFound {
+		t.Fatalf("GetParty unset = %v, want ErrNotFound", err)
+	}
+	if err := st.PutParty(ctx, model.Party{GameID: "g1", DefaultSalePercent: 75}); err != nil {
+		t.Fatalf("PutParty: %v", err)
+	}
+	got, err := st.GetParty(ctx, "g1")
+	if err != nil {
+		t.Fatalf("GetParty: %v", err)
+	}
+	if got.DefaultSalePercent != 75 {
+		t.Fatalf("party round-trip = %+v, want 75", got)
+	}
+
+	// The settings singleton must not surface in item/ledger lists.
+	if items, _ := st.ListItems(ctx, "g1"); len(items) != 0 {
+		t.Fatalf("ListItems picked up the settings singleton: %d", len(items))
+	}
+	if ledger, _ := st.ListLedger(ctx, "g1"); len(ledger) != 0 {
+		t.Fatalf("ListLedger picked up the settings singleton: %d", len(ledger))
+	}
+}
+
+func TestStore_LedgerAndFindRelease(t *testing.T) {
+	st := New(newFake(), "t")
+	ctx := context.Background()
+
+	// A release entry keyed by its client_ulid.
+	rel := model.LedgerEntry{ID: "CLIENTULID1", Kind: model.LedgerRelease, Coins: model.Currency{GP: 10}, At: time.Now().UTC(), ItemIDs: []string{"ITEMA"}}
+	if err := st.PutLedger(ctx, "g1", rel); err != nil {
+		t.Fatalf("PutLedger: %v", err)
+	}
+	// A non-release entry must NOT be found by the release lookup.
+	adj := model.LedgerEntry{ID: "ADJ1", Kind: model.LedgerAdjust, At: time.Now().UTC()}
+	if err := st.PutLedger(ctx, "g1", adj); err != nil {
+		t.Fatalf("PutLedger: %v", err)
+	}
+
+	got, found, err := st.FindReleaseByClientULID(ctx, "g1", "CLIENTULID1")
+	if err != nil || !found {
+		t.Fatalf("FindReleaseByClientULID = (%+v, %v, %v), want found", got, found, err)
+	}
+	if len(got.ItemIDs) != 1 || got.ItemIDs[0] != "ITEMA" {
+		t.Fatalf("found release lost ItemIDs: %+v", got)
+	}
+
+	if _, found, _ := st.FindReleaseByClientULID(ctx, "g1", "ADJ1"); found {
+		t.Fatal("FindReleaseByClientULID matched a non-release entry")
+	}
+	if _, found, _ := st.FindReleaseByClientULID(ctx, "g1", "nope"); found {
+		t.Fatal("FindReleaseByClientULID matched a missing id")
+	}
+
+	list, err := st.ListLedger(ctx, "g1")
+	if err != nil {
+		t.Fatalf("ListLedger: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("ListLedger = %d, want 2", len(list))
+	}
+}

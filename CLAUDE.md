@@ -1,0 +1,52 @@
+# party-treasure-api
+
+Go Lambda backend for Party Treasure, part of the 521 cluster. Serves
+`/api/party/*`; authenticates via lets-roll's OIDC provider and stores a party's
+held items + coin ledger in DynamoDB. Sibling of `encounter-builder-api`.
+
+## Layout
+```
+party-treasure-api/
+├── service/                  # Go module (root at service/)
+│   ├── cmd/lambda/           # Lambda entrypoint (chi via API-GW-v2 proxy)
+│   ├── cmd/local/            # local net/http server (:8091)
+│   └── internal/
+│       ├── api/              # NewRouter + handlers (routes under /api/party)
+│       ├── auth/             # OIDC bearer-token verification (JWKS)
+│       ├── letsroll/         # lets-roll /api/v1 GM/membership check
+│       ├── model/            # ContentRef, Party, Item, LedgerEntry, MaskItemFor
+│       ├── store/            # DynamoDB single-table store
+│       └── ulid/             # tiny ULID generator (no new dep)
+├── terraform/                # Lambda + Function URL + DynamoDB
+└── .github/workflows/        # ci.yml (gofmt+vet+test), deploy.yml (guarded CD)
+```
+
+## Auth
+Same seam as encounter-builder-api: every non-health route requires a valid
+lets-roll OIDC bearer. `internal/auth` verifies RS256 + `iss` + `exp` + (optional)
+`aud` offline against the cached JWKS; the verified `sub` is on the request
+context. Campaign authZ forwards the caller's bearer to `lets-roll /api/v1`:
+`requireGM` for writes, `requireMember` for reads (it records GM-status on the
+context so reads can mask content for players).
+
+Env: `OIDC_ISSUER` (required), `OIDC_AUDIENCE`, `ENV`, `PARTY_TABLE`.
+
+## Data model
+Single DynamoDB table keyed `PARTY#<game_id>` / (`SETTINGS` | `ITEM#<ulid>` |
+`LEDGER#<ulid>`). `ContentRef` is copied verbatim from encounter-builder-api so
+released treasure refs are cross-service-compatible. `MaskItemFor(item, isGM)`
+hides a masked+unidentified item's identity from non-GM viewers.
+
+Releases are idempotent by a client-supplied `client_ulid` — the release ledger
+entry's id IS that ulid, so a replay is a direct key read that returns the prior
+result instead of duplicating.
+
+## Dev
+```bash
+docker compose up                        # Air hot-reload on :8091
+cd service && go test ./...              # unit tests
+```
+
+## Conventions
+- `gofmt` clean (CI + pre-commit gate); `go vet` clean; tests via `go test`.
+- All work via PR; staging deploys on merge.

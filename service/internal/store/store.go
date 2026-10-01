@@ -1,0 +1,208 @@
+// Package store persists the party-treasure aggregates in a DynamoDB single
+// table, keyed pk=PARTY#<game_id> / sk=(SETTINGS | ITEM#<ulid> | LEDGER#<ulid>).
+// Each aggregate is a JSON payload on the item — the service stores and passes
+// contentRefs opaquely, it doesn't index into them.
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+
+	"github.com/521studios/party-treasure-api/internal/model"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+)
+
+// ErrNotFound is returned when a requested item doesn't exist.
+var ErrNotFound = errors.New("not found")
+
+// DynamoAPI is the subset of the DynamoDB client the store uses, so tests can
+// inject a fake.
+type DynamoAPI interface {
+	PutItem(context.Context, *dynamodb.PutItemInput, ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error)
+	GetItem(context.Context, *dynamodb.GetItemInput, ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error)
+	Query(context.Context, *dynamodb.QueryInput, ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error)
+	DeleteItem(context.Context, *dynamodb.DeleteItemInput, ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error)
+}
+
+// Store is the party-treasure persistence layer.
+type Store struct {
+	db    DynamoAPI
+	table string
+}
+
+// New wraps a DynamoDB API. The real *dynamodb.Client satisfies DynamoAPI.
+func New(db DynamoAPI, table string) *Store {
+	return &Store{db: db, table: table}
+}
+
+const (
+	itemSKPrefix   = "ITEM#"
+	ledgerSKPrefix = "LEDGER#"
+	settingsSK     = "SETTINGS" // singleton per party; not a prefixed range
+)
+
+func partyPK(gameID string) string { return "PARTY#" + gameID }
+func itemSK(id string) string      { return itemSKPrefix + id }
+func ledgerSK(id string) string    { return ledgerSKPrefix + id }
+
+func key(gameID, sk string) map[string]types.AttributeValue {
+	return map[string]types.AttributeValue{
+		"pk": &types.AttributeValueMemberS{Value: partyPK(gameID)},
+		"sk": &types.AttributeValueMemberS{Value: sk},
+	}
+}
+
+// putPayload marshals v to JSON and writes it as the item's payload attribute.
+func (s *Store) putPayload(ctx context.Context, k map[string]types.AttributeValue, v any) error {
+	payload, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Errorf("store: marshal payload: %w", err)
+	}
+	k["payload"] = &types.AttributeValueMemberS{Value: string(payload)}
+	_, err = s.db.PutItem(ctx, &dynamodb.PutItemInput{
+		TableName: aws.String(s.table),
+		Item:      k,
+	})
+	return err
+}
+
+// decodePayload unmarshals an item's payload attribute into T.
+func decodePayload[T any](item map[string]types.AttributeValue) (T, error) {
+	var v T
+	payload, ok := item["payload"].(*types.AttributeValueMemberS)
+	if !ok {
+		return v, fmt.Errorf("store: item missing payload attribute")
+	}
+	if err := json.Unmarshal([]byte(payload.Value), &v); err != nil {
+		return v, fmt.Errorf("store: unmarshal payload: %w", err)
+	}
+	return v, nil
+}
+
+// queryPrefix returns every item under a party whose sk begins with prefix,
+// following DynamoDB pagination (one Query returns at most 1MB).
+func (s *Store) queryPrefix(ctx context.Context, gameID, prefix string) ([]map[string]types.AttributeValue, error) {
+	var items []map[string]types.AttributeValue
+	var startKey map[string]types.AttributeValue
+	for {
+		out, err := s.db.Query(ctx, &dynamodb.QueryInput{
+			TableName:              aws.String(s.table),
+			KeyConditionExpression: aws.String("pk = :pk AND begins_with(sk, :sk)"),
+			ExpressionAttributeValues: map[string]types.AttributeValue{
+				":pk": &types.AttributeValueMemberS{Value: partyPK(gameID)},
+				":sk": &types.AttributeValueMemberS{Value: prefix},
+			},
+			ExclusiveStartKey: startKey,
+		})
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, out.Items...)
+		if len(out.LastEvaluatedKey) == 0 {
+			return items, nil
+		}
+		startKey = out.LastEvaluatedKey
+	}
+}
+
+// --- Party settings ---
+
+// GetParty returns a party's settings, or ErrNotFound when none saved.
+func (s *Store) GetParty(ctx context.Context, gameID string) (model.Party, error) {
+	out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName: aws.String(s.table),
+		Key:       key(gameID, settingsSK),
+	})
+	if err != nil {
+		return model.Party{}, err
+	}
+	if out.Item == nil {
+		return model.Party{}, ErrNotFound
+	}
+	return decodePayload[model.Party](out.Item)
+}
+
+// PutParty creates or replaces a party's settings singleton.
+func (s *Store) PutParty(ctx context.Context, p model.Party) error {
+	return s.putPayload(ctx, key(p.GameID, settingsSK), p)
+}
+
+// --- Items ---
+
+// PutItem creates or replaces one held item under a party.
+func (s *Store) PutItem(ctx context.Context, gameID string, it model.Item) error {
+	return s.putPayload(ctx, key(gameID, itemSK(it.ID)), it)
+}
+
+// ListItems returns all items a party holds. Non-nil so an empty party encodes
+// as [] not null; sorted by id (ULID → creation order).
+func (s *Store) ListItems(ctx context.Context, gameID string) ([]model.Item, error) {
+	rows, err := s.queryPrefix(ctx, gameID, itemSKPrefix)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]model.Item, 0, len(rows))
+	for _, r := range rows {
+		it, err := decodePayload[model.Item](r)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, it)
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
+	return items, nil
+}
+
+// --- Ledger ---
+
+// PutLedger creates or replaces one ledger entry under a party.
+func (s *Store) PutLedger(ctx context.Context, gameID string, e model.LedgerEntry) error {
+	return s.putPayload(ctx, key(gameID, ledgerSK(e.ID)), e)
+}
+
+// ListLedger returns a party's ledger entries, sorted by id (ULID → time order).
+func (s *Store) ListLedger(ctx context.Context, gameID string) ([]model.LedgerEntry, error) {
+	rows, err := s.queryPrefix(ctx, gameID, ledgerSKPrefix)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]model.LedgerEntry, 0, len(rows))
+	for _, r := range rows {
+		e, err := decodePayload[model.LedgerEntry](r)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, e)
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })
+	return entries, nil
+}
+
+// FindReleaseByClientULID looks up a prior release by its idempotency key. A
+// release entry's id IS the client-supplied ULID, so this is a direct key read.
+// Returns found=false (nil error) when there's no such release.
+func (s *Store) FindReleaseByClientULID(ctx context.Context, gameID, clientULID string) (model.LedgerEntry, bool, error) {
+	out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName: aws.String(s.table),
+		Key:       key(gameID, ledgerSK(clientULID)),
+	})
+	if err != nil {
+		return model.LedgerEntry{}, false, err
+	}
+	if out.Item == nil {
+		return model.LedgerEntry{}, false, nil
+	}
+	e, err := decodePayload[model.LedgerEntry](out.Item)
+	if err != nil {
+		return model.LedgerEntry{}, false, err
+	}
+	if e.Kind != model.LedgerRelease {
+		return model.LedgerEntry{}, false, nil
+	}
+	return e, true, nil
+}

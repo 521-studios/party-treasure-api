@@ -1,0 +1,310 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/521studios/party-treasure-api/internal/auth"
+	"github.com/521studios/party-treasure-api/internal/letsroll"
+	"github.com/521studios/party-treasure-api/internal/model"
+	"github.com/521studios/party-treasure-api/internal/store"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/go-chi/chi/v5"
+)
+
+// --- in-memory DynamoAPI (mirrors store's own test fake) ---
+
+type memDynamo struct {
+	items map[string]map[string]types.AttributeValue
+}
+
+func newMem() *memDynamo {
+	return &memDynamo{items: map[string]map[string]types.AttributeValue{}}
+}
+func av(v types.AttributeValue) string            { return v.(*types.AttributeValueMemberS).Value }
+func ck(k map[string]types.AttributeValue) string { return av(k["pk"]) + "\x00" + av(k["sk"]) }
+
+func (m *memDynamo) PutItem(_ context.Context, in *dynamodb.PutItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
+	m.items[ck(in.Item)] = in.Item
+	return &dynamodb.PutItemOutput{}, nil
+}
+func (m *memDynamo) GetItem(_ context.Context, in *dynamodb.GetItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
+	return &dynamodb.GetItemOutput{Item: m.items[ck(in.Key)]}, nil
+}
+func (m *memDynamo) DeleteItem(_ context.Context, in *dynamodb.DeleteItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
+	delete(m.items, ck(in.Key))
+	return &dynamodb.DeleteItemOutput{}, nil
+}
+func (m *memDynamo) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
+	pk := av(in.ExpressionAttributeValues[":pk"])
+	prefix := av(in.ExpressionAttributeValues[":sk"])
+	var out []map[string]types.AttributeValue
+	for _, it := range m.items {
+		if av(it["pk"]) == pk && strings.HasPrefix(av(it["sk"]), prefix) {
+			out = append(out, it)
+		}
+	}
+	return &dynamodb.QueryOutput{Items: out}, nil
+}
+
+// partyRoutes mounts the party subtree with its real gates, seeding the
+// verified-token context the auth middleware would set. This isolates the gates +
+// handlers from the JWT machinery (covered in auth_test).
+func partyRoutes(h *handler) http.Handler {
+	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			next.ServeHTTP(w, req.WithContext(auth.WithRawToken(req.Context(), "user-bearer")))
+		})
+	})
+	r.Route("/api/party/parties/{gameID}", func(r chi.Router) {
+		r.With(h.requireGM).Post("/releases", h.createRelease)
+		r.With(h.requireMember).Get("/treasure", h.getTreasure)
+	})
+	return r
+}
+
+// gmServer returns a lets-roll stub reporting the given GM status, or a raw status
+// code when statusCode != 0.
+func gmServer(t *testing.T, amGM bool, statusCode int) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if statusCode != 0 {
+			w.WriteHeader(statusCode)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(letsroll.Game{ID: 1, Name: "Camp", AmGM: amGM})
+	}))
+}
+
+// newHandlerMem builds a handler over a shared mem store + a lets-roll stub, so
+// two handlers (GM and player) can share one store.
+func newHandlerMem(t *testing.T, amGM bool, status int, mem *memDynamo) *handler {
+	t.Helper()
+	srv := gmServer(t, amGM, status)
+	t.Cleanup(srv.Close)
+	return &handler{cfg: Config{
+		Env:      "test",
+		Store:    store.New(mem, "t"),
+		LetsRoll: letsroll.New(srv.URL),
+	}}
+}
+
+func newHandler(t *testing.T, amGM bool, status int) (*handler, *memDynamo) {
+	mem := newMem()
+	return newHandlerMem(t, amGM, status, mem), mem
+}
+
+func do(t *testing.T, router http.Handler, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	var r *http.Request
+	if body != "" {
+		r = httptest.NewRequest(method, path, strings.NewReader(body))
+	} else {
+		r = httptest.NewRequest(method, path, nil)
+	}
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, r)
+	return rec
+}
+
+const relPath = "/api/party/parties/g1/releases"
+const treasurePath = "/api/party/parties/g1/treasure"
+
+func TestRelease_NonGMIs403(t *testing.T) {
+	h, _ := newHandler(t, false, 0)
+	rec := do(t, partyRoutes(h), http.MethodPost, relPath,
+		`{"client_ulid":"C1","items":[{"ref":{"game_id":"g"},"name":"x","qty":1}]}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("non-GM release = %d, want 403; body=%s", rec.Code, rec.Body)
+	}
+}
+
+func TestRelease_NonMemberIs403(t *testing.T) {
+	h, _ := newHandler(t, false, http.StatusNotFound) // lets-roll: not a member
+	rec := do(t, partyRoutes(h), http.MethodGet, treasurePath, "")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("non-member treasure = %d, want 403", rec.Code)
+	}
+}
+
+func TestRelease_LetsRollOutageIs502(t *testing.T) {
+	h, _ := newHandler(t, false, http.StatusInternalServerError)
+	rec := do(t, partyRoutes(h), http.MethodGet, treasurePath, "")
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("upstream outage = %d, want 502 (must not fall through to allow)", rec.Code)
+	}
+}
+
+func TestRelease_HappyPathCreatesItemsAndLedger(t *testing.T) {
+	h, _ := newHandler(t, true, 0)
+	router := partyRoutes(h)
+
+	body := `{"client_ulid":"C1","coins":{"gp":25},"items":[
+		{"ref":{"game_id":"Weapons:1"},"name":"Longsword","qty":1},
+		{"ref":{"game_id":"Gems:1"},"name":"Ruby","qty":3,"sale_class":"pure_treasure"}
+	]}`
+	rec := do(t, router, http.MethodPost, relPath, body)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("release = %d, want 201; body=%s", rec.Code, rec.Body)
+	}
+	var res releaseResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(res.Items) != 2 {
+		t.Fatalf("created %d items, want 2", len(res.Items))
+	}
+	for _, it := range res.Items {
+		if it.ID == "" || it.Owner != model.OwnerPool || it.Status != model.StatusHeld {
+			t.Fatalf("item server-owned fields wrong: %+v", it)
+		}
+	}
+	// pure_treasure forces sale_percent 100; the normal item took the fallback (50).
+	var ruby, sword model.Item
+	for _, it := range res.Items {
+		if it.SaleClass == model.SalePureTreasure {
+			ruby = it
+		} else {
+			sword = it
+		}
+	}
+	if ruby.SalePercent != 100 {
+		t.Fatalf("pure_treasure sale_percent = %d, want 100", ruby.SalePercent)
+	}
+	if sword.SalePercent != model.DefaultSalePercentFallback {
+		t.Fatalf("normal sale_percent = %d, want fallback %d", sword.SalePercent, model.DefaultSalePercentFallback)
+	}
+	// The ledger entry carries the coins + its idempotency id.
+	if res.Ledger.ID != "C1" || res.Ledger.Kind != model.LedgerRelease || res.Ledger.Coins.GP != 25 {
+		t.Fatalf("ledger entry wrong: %+v", res.Ledger)
+	}
+	if len(res.Ledger.ItemIDs) != 2 {
+		t.Fatalf("ledger did not record the item ids: %+v", res.Ledger.ItemIDs)
+	}
+}
+
+func TestRelease_IdempotentReplay(t *testing.T) {
+	h, _ := newHandler(t, true, 0)
+	router := partyRoutes(h)
+
+	body := `{"client_ulid":"DUP","coins":{"gp":5},"items":[{"ref":{"game_id":"g"},"name":"x","qty":1}]}`
+	rec := do(t, router, http.MethodPost, relPath, body)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("first release = %d, want 201; body=%s", rec.Code, rec.Body)
+	}
+	var first releaseResult
+	_ = json.Unmarshal(rec.Body.Bytes(), &first)
+
+	// Replay with the SAME client_ulid → 200, no duplicate items, same result.
+	rec = do(t, router, http.MethodPost, relPath, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("replay = %d, want 200; body=%s", rec.Code, rec.Body)
+	}
+	var second releaseResult
+	_ = json.Unmarshal(rec.Body.Bytes(), &second)
+	if len(second.Items) != 1 || second.Items[0].ID != first.Items[0].ID {
+		t.Fatalf("replay returned different items: first=%+v second=%+v", first.Items, second.Items)
+	}
+
+	// The pool must hold exactly one item, not two (same GM handler, same store).
+	rec = do(t, router, http.MethodGet, treasurePath, "")
+	var tr treasureResult
+	_ = json.Unmarshal(rec.Body.Bytes(), &tr)
+	if len(tr.Items) != 1 {
+		t.Fatalf("replay duplicated items: pool has %d, want 1", len(tr.Items))
+	}
+}
+
+func TestGetTreasure_MasksForPlayerNotGM(t *testing.T) {
+	mem := newMem()
+	gm := newHandlerMem(t, true, 0, mem)
+	player := newHandlerMem(t, false, 0, mem)
+
+	// GM releases a masked, unidentified item.
+	body := `{"client_ulid":"C1","items":[{"ref":{"game_id":"Weapons:flaming"},"name":"Flaming Longsword","qty":1,"masked":true,"mask_label":"a warm sword","identify_dc":20}]}`
+	rec := do(t, partyRoutes(gm), http.MethodPost, relPath, body)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("release = %d, want 201; body=%s", rec.Code, rec.Body)
+	}
+
+	// Player sees the masked view: no ref, name is the mask label.
+	rec = do(t, partyRoutes(player), http.MethodGet, treasurePath, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("player treasure = %d, want 200; body=%s", rec.Code, rec.Body)
+	}
+	var pv treasureResult
+	_ = json.Unmarshal(rec.Body.Bytes(), &pv)
+	if len(pv.Items) != 1 {
+		t.Fatalf("player sees %d items, want 1", len(pv.Items))
+	}
+	if pv.Items[0].Name != "a warm sword" || pv.Items[0].Ref.GameID != "" {
+		t.Fatalf("player view not masked: %+v", pv.Items[0])
+	}
+
+	// GM sees the full item.
+	rec = do(t, partyRoutes(gm), http.MethodGet, treasurePath, "")
+	var gv treasureResult
+	_ = json.Unmarshal(rec.Body.Bytes(), &gv)
+	if gv.Items[0].Name != "Flaming Longsword" || gv.Items[0].Ref.GameID != "Weapons:flaming" {
+		t.Fatalf("GM view was masked: %+v", gv.Items[0])
+	}
+}
+
+func TestRelease_RejectsBadBody(t *testing.T) {
+	h, _ := newHandler(t, true, 0)
+	router := partyRoutes(h)
+	for name, body := range map[string]string{
+		"missing client_ulid": `{"items":[{"ref":{"game_id":"g"},"qty":1}]}`,
+		"empty ref":           `{"client_ulid":"C1","items":[{"qty":1}]}`,
+		"unknown field":       `{"client_ulid":"C1","bogus":1}`,
+		"malformed json":      `{`,
+	} {
+		if rec := do(t, router, http.MethodPost, relPath, body); rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: = %d, want 400; body=%s", name, rec.Code, rec.Body)
+		}
+	}
+}
+
+// errDynamo fails every operation, to exercise the 500 paths.
+type errDynamo struct{}
+
+func (errDynamo) PutItem(context.Context, *dynamodb.PutItemInput, ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
+	return nil, errBoom
+}
+func (errDynamo) GetItem(context.Context, *dynamodb.GetItemInput, ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
+	return nil, errBoom
+}
+func (errDynamo) Query(context.Context, *dynamodb.QueryInput, ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
+	return nil, errBoom
+}
+func (errDynamo) DeleteItem(context.Context, *dynamodb.DeleteItemInput, ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
+	return nil, errBoom
+}
+
+var errBoom = errorString("dynamo down")
+
+type errorString string
+
+func (e errorString) Error() string { return string(e) }
+
+func TestHandlers_StoreErrorsAre500(t *testing.T) {
+	srv := gmServer(t, true, 0)
+	t.Cleanup(srv.Close)
+	h := &handler{cfg: Config{Env: "test", Store: store.New(errDynamo{}, "t"), LetsRoll: letsroll.New(srv.URL)}}
+	router := partyRoutes(h)
+
+	// Release: the idempotency check (GetItem) fails first → 500.
+	if rec := do(t, router, http.MethodPost, relPath, `{"client_ulid":"C1","items":[{"ref":{"game_id":"g"},"qty":1,"name":"x"}]}`); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("release under store error = %d, want 500", rec.Code)
+	}
+	// Treasure: the item list (Query) fails → 500.
+	if rec := do(t, router, http.MethodGet, treasurePath, ""); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("treasure under store error = %d, want 500", rec.Code)
+	}
+}
