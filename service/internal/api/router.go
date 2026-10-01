@@ -20,6 +20,11 @@ type Config struct {
 	Env      string
 	Store    *store.Store
 	LetsRoll *letsroll.Client
+
+	// ServiceReleaseRoleARN is the IAM role ARN allowed to POST /releases as a
+	// trusted service (encounter-builder-api), authorized by its SigV4 caller
+	// identity instead of a GM bearer. Empty disables the service-release path.
+	ServiceReleaseRoleARN string
 }
 
 // NewRouter wires the routes. The same *chi.Mux is served by cmd/lambda (via the
@@ -45,8 +50,9 @@ func NewRouter(cfg Config) *chi.Mux {
 		r.Get("/api/party/me", h.me)
 
 		r.Route("/api/party/parties/{gameID}", func(r chi.Router) {
-			// Releasing loot into the party pool is GM-only.
-			r.With(h.requireGM).Post("/releases", h.createRelease)
+			// Releasing loot into the party pool is authorized by EITHER a GM
+			// bearer OR the trusted encounter-builder-api service role (SigV4).
+			r.With(h.requireReleaseAuth).Post("/releases", h.createRelease)
 			// Item lifecycle mutations (assign/for_sale/status/identify) are GM-only.
 			r.With(h.requireGM).Patch("/items/{itemID}", h.updateItem)
 			// Currency moves (assign/split/adjust) into the ledger are GM-only.

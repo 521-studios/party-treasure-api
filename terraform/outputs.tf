@@ -8,6 +8,11 @@ output "lambda_function_name" {
   value       = aws_lambda_function.api.function_name
 }
 
+output "lambda_function_arn" {
+  description = "Lambda ARN — 5b scopes the encounter-side invoke grant to it"
+  value       = aws_lambda_function.api.arn
+}
+
 output "party_table" {
   description = "DynamoDB table name"
   value       = aws_dynamodb_table.party.name
