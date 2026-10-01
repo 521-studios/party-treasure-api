@@ -139,6 +139,21 @@ func (s *Store) PutItem(ctx context.Context, gameID string, it model.Item) error
 	return s.putPayload(ctx, key(gameID, itemSK(it.ID)), it)
 }
 
+// GetItem returns one held item by id, or ErrNotFound when absent.
+func (s *Store) GetItem(ctx context.Context, gameID, itemID string) (model.Item, error) {
+	out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName: aws.String(s.table),
+		Key:       key(gameID, itemSK(itemID)),
+	})
+	if err != nil {
+		return model.Item{}, err
+	}
+	if out.Item == nil {
+		return model.Item{}, ErrNotFound
+	}
+	return decodePayload[model.Item](out.Item)
+}
+
 // ListItems returns all items a party holds. Non-nil so an empty party encodes
 // as [] not null; sorted by id (ULID → creation order).
 func (s *Store) ListItems(ctx context.Context, gameID string) ([]model.Item, error) {

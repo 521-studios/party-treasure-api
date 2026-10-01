@@ -95,6 +95,29 @@ func TestStore_ItemRoundTripAndListScoped(t *testing.T) {
 	}
 }
 
+func TestStore_GetItemFoundAndNotFound(t *testing.T) {
+	st := New(newFake(), "t")
+	ctx := context.Background()
+
+	if _, err := st.GetItem(ctx, "g1", "ITEMA"); err != ErrNotFound {
+		t.Fatalf("GetItem unset = %v, want ErrNotFound", err)
+	}
+	if err := st.PutItem(ctx, "g1", sampleItem("ITEMA")); err != nil {
+		t.Fatalf("PutItem: %v", err)
+	}
+	got, err := st.GetItem(ctx, "g1", "ITEMA")
+	if err != nil {
+		t.Fatalf("GetItem: %v", err)
+	}
+	if got.ID != "ITEMA" || got.Name != "Longsword" {
+		t.Fatalf("GetItem round-trip = %+v", got)
+	}
+	// Scoped to its party: another party's id must not match.
+	if _, err := st.GetItem(ctx, "g2", "ITEMA"); err != ErrNotFound {
+		t.Fatalf("GetItem cross-party = %v, want ErrNotFound", err)
+	}
+}
+
 func TestStore_ListItemsEmptyIsNonNil(t *testing.T) {
 	got, err := New(newFake(), "t").ListItems(context.Background(), "nobody")
 	if err != nil {
