@@ -234,7 +234,13 @@ func Balances(entries []LedgerEntry) map[string]Currency {
 	bal := map[string]Currency{}
 	for _, e := range entries {
 		if len(e.Allocations) == 0 {
-			bal[OwnerPool] = Add(bal[OwnerPool], e.Coins)
+			// Only money-IN kinds credit their Coins to the pool. A split/assign/
+			// adjust with no allocations moved nothing (e.g. a split too small to
+			// divide into whole coins returns nil) — crediting Coins there would
+			// inflate the pool with money that was only ever redistributed.
+			if e.Kind == LedgerRelease || e.Kind == LedgerSale {
+				bal[OwnerPool] = Add(bal[OwnerPool], e.Coins)
+			}
 			continue
 		}
 		for _, a := range e.Allocations {

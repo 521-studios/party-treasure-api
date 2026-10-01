@@ -421,6 +421,25 @@ func TestBalances(t *testing.T) {
 	}
 }
 
+// A split too small to divide into whole coins yields nil allocations (via
+// BuildLedgerEntry→EvenSplit). Balances must NOT credit its Coins to POOL — the
+// money was only ever redistributed, so an indivisible split is a no-op, not a
+// 2gp injection.
+func TestBalances_IndivisibleSplitDoesNotInflatePool(t *testing.T) {
+	split := BuildLedgerEntry(LedgerInput{Kind: LedgerSplit, Among: []string{"CHARACTER#1", "CHARACTER#2", "CHARACTER#3"}, Coins: Currency{GP: 2}}, "L", time.Now().UTC())
+	if len(split.Allocations) != 0 {
+		t.Fatalf("expected nil allocations for an indivisible split, got %+v", split.Allocations)
+	}
+	entries := []LedgerEntry{
+		{ID: "r", Kind: LedgerRelease, Coins: Currency{GP: 10}}, // POOL = 10
+		split, // indivisible → no-op
+	}
+	bal := Balances(entries)
+	if bal[OwnerPool] != (Currency{GP: 10}) {
+		t.Fatalf("POOL = %+v, want 10gp (indivisible split must not inflate it)", bal[OwnerPool])
+	}
+}
+
 func TestLedgerInputValidate(t *testing.T) {
 	ok := []LedgerInput{
 		{Kind: LedgerAssign, To: "CHARACTER#1", Coins: Currency{GP: 10}},
