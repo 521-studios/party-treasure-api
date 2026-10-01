@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/521studios/party-treasure-api/internal/auth"
+	"github.com/521studios/party-treasure-api/internal/letsroll"
+	"github.com/521studios/party-treasure-api/internal/store"
 	"github.com/aws/aws-lambda-go/events"
 	core "github.com/awslabs/aws-lambda-go-api-proxy/core"
 )
@@ -126,6 +128,37 @@ func TestRelease_ServiceRoleUnset_IgnoresIAMCaller(t *testing.T) {
 		`{"client_ulid":"S4","items":[{"ref":{"game_id":"g"},"name":"x","qty":1}]}`)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("feature-off with IAM caller = %d, want 403 (must behave like requireGM); body=%s", rec.Code, rec.Body)
+	}
+}
+
+// TestRouter_ServiceReleaseNeedsNoBearer is the regression for the staging 403:
+// the SigV4 service-release path must NOT be blocked by the OIDC bearer
+// middleware. This drives the REAL NewRouter (not the token-seeding partyRoutes
+// harness the other service tests use), with a no-bearer request carrying the
+// trusted IAM caller identity — it must reach createRelease (201), not 401 at the
+// bearer gate. The lets-roll stub reports non-GM, so a 201 also proves the GM/
+// bearer path was never taken.
+func TestRouter_ServiceReleaseNeedsNoBearer(t *testing.T) {
+	v, err := auth.NewVerifier(context.Background(), auth.Config{
+		Issuer:  "https://issuer.test",
+		JWKSURL: "http://127.0.0.1:1/jwks", // unreachable; the service path never uses it
+	})
+	if err != nil {
+		t.Fatalf("NewVerifier: %v", err)
+	}
+	srv := gmServer(t, false, 0) // non-GM; must be bypassed by the service identity
+	t.Cleanup(srv.Close)
+	r := NewRouter(Config{
+		Auth:                  v,
+		Env:                   "test",
+		Store:                 store.New(newMem(), "t"),
+		LetsRoll:              letsroll.New(srv.URL),
+		ServiceReleaseRoleARN: cfgRole,
+	})
+	rec := doWithIAM(t, r, http.MethodPost, relPath, okCaller,
+		`{"client_ulid":"RS1","coins":{"gp":5},"items":[{"ref":{"game_id":"g"},"name":"x","qty":1}]}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("service release through real router = %d, want 201 (bearer MW must not block it); body=%s", rec.Code, rec.Body)
 	}
 }
 
