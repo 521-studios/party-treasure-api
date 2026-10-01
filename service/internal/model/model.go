@@ -254,12 +254,16 @@ func Balances(entries []LedgerEntry) map[string]Currency {
 // To/Among/Owner is meaningful, selected by Kind (assign/split/adjust). The server
 // builds the signed Allocations from it, so the client never duplicates split math.
 type LedgerInput struct {
-	Kind  string   `json:"kind"`
-	To    string   `json:"to,omitempty"`    // assign: recipient owner
-	Among []string `json:"among,omitempty"` // split: recipient owners
-	Owner string   `json:"owner,omitempty"` // adjust: owner to correct
-	Coins Currency `json:"coins"`
-	Note  string   `json:"note,omitempty"`
+	Kind string `json:"kind"`
+	// ClientULID, when supplied, becomes the entry's id and makes the write
+	// idempotent: a retried/double-submitted currency move with the same id
+	// returns the prior entry instead of moving money twice (mirrors release).
+	ClientULID string   `json:"client_ulid,omitempty"`
+	To         string   `json:"to,omitempty"`    // assign: recipient owner
+	Among      []string `json:"among,omitempty"` // split: recipient owners
+	Owner      string   `json:"owner,omitempty"` // adjust: owner to correct
+	Coins      Currency `json:"coins"`
+	Note       string   `json:"note,omitempty"`
 }
 
 // validCharOwner reports whether o is a non-POOL character owner ("CHARACTER#<id>").

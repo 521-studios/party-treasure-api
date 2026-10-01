@@ -23,7 +23,24 @@ func (h *handler) createLedgerEntry(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, errBody(err.Error()))
 		return
 	}
-	entry := model.BuildLedgerEntry(in, ulid.New(), time.Now().UTC())
+
+	// A client-supplied id makes the move idempotent: a retry with the same id
+	// returns the prior entry (200) rather than moving money a second time. No id
+	// → a fresh server ulid and a plain create.
+	id := in.ClientULID
+	if id != "" {
+		if prior, found, err := h.cfg.Store.GetLedgerEntry(r.Context(), gameID, id); err != nil {
+			writeJSON(w, http.StatusInternalServerError, errBody("could not check for a prior entry"))
+			return
+		} else if found {
+			writeJSON(w, http.StatusOK, prior)
+			return
+		}
+	} else {
+		id = ulid.New()
+	}
+
+	entry := model.BuildLedgerEntry(in, id, time.Now().UTC())
 	if err := h.cfg.Store.PutLedger(r.Context(), gameID, entry); err != nil {
 		writeJSON(w, http.StatusInternalServerError, errBody("could not save the ledger entry"))
 		return

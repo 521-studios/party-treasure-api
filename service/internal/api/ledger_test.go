@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,38 @@ func postLedger(t *testing.T, router http.Handler, body string) (*httptest.Respo
 		}
 	}
 	return rec, e
+}
+
+func TestLedger_IdempotentByClientULID(t *testing.T) {
+	h, _ := newHandler(t, true, 0)
+	router := partyRoutes(h)
+	body := `{"kind":"assign","to":"CHARACTER#1","coins":{"gp":10},"client_ulid":"CU1"}`
+
+	rec1, e1 := postLedger(t, router, body)
+	if rec1.Code != http.StatusCreated || e1.ID != "CU1" {
+		t.Fatalf("first = %d id=%q, want 201 id=CU1; body=%s", rec1.Code, e1.ID, rec1.Body)
+	}
+
+	// Replay with the same client_ulid → 200 with the prior entry, no second move.
+	rec2 := do(t, router, http.MethodPost, ledgerPath, body)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("replay = %d, want 200; body=%s", rec2.Code, rec2.Body)
+	}
+	var e2 model.LedgerEntry
+	if err := json.Unmarshal(rec2.Body.Bytes(), &e2); err != nil {
+		t.Fatalf("decode replay: %v", err)
+	}
+	if e2.ID != "CU1" {
+		t.Fatalf("replay id = %q, want CU1", e2.ID)
+	}
+
+	entries, err := h.cfg.Store.ListLedger(context.Background(), "g1")
+	if err != nil {
+		t.Fatalf("ListLedger: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("ledger has %d entries, want 1 (replay must not duplicate the money move)", len(entries))
+	}
 }
 
 func TestLedger_AssignHappy(t *testing.T) {

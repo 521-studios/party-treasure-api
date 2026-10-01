@@ -364,6 +364,23 @@ func TestEvenSplit_EvenDivide(t *testing.T) {
 	}
 }
 
+func TestEvenSplit_MixedDenominations(t *testing.T) {
+	// 2gp + 90cp among 3: gp share 0 (remainder 2gp stays POOL), cp share 30
+	// (debit 90cp, no remainder). Each denomination nets to zero independently.
+	got := EvenSplit(Currency{GP: 2, CP: 90}, []string{"CHARACTER#1", "CHARACTER#2", "CHARACTER#3"})
+	if got[0].Coins != (Currency{CP: -90}) { // GP:0 (not debited — remainder stays), CP:-90
+		t.Fatalf("pool debit = %+v, want {CP:-90} (2gp remainder stays in POOL)", got[0].Coins)
+	}
+	for _, a := range got[1:] {
+		if a.Coins != (Currency{CP: 30}) {
+			t.Fatalf("share = %+v, want {CP:30}", a.Coins)
+		}
+	}
+	if netOf(got) != (Currency{}) {
+		t.Fatalf("net not zero per denomination: %+v", netOf(got))
+	}
+}
+
 func TestEvenSplit_RemainderStaysPool(t *testing.T) {
 	// 100gp / 3 = 33 each, debit 99, remainder 1gp never leaves POOL.
 	got := EvenSplit(Currency{GP: 100}, []string{"CHARACTER#1", "CHARACTER#2", "CHARACTER#3"})
