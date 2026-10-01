@@ -1,0 +1,137 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/521studios/party-treasure-api/internal/auth"
+	"github.com/aws/aws-lambda-go/events"
+	core "github.com/awslabs/aws-lambda-go-api-proxy/core"
+)
+
+const (
+	cfgRole   = "arn:aws:iam::123456789012:role/encounter-builder-api-production"
+	okCaller  = "arn:aws:sts::123456789012:assumed-role/encounter-builder-api-production/abc-session-1700000000"
+	plainRole = "arn:aws:iam::123456789012:role/encounter-builder-api-production"
+)
+
+func TestIsServiceReleaseCaller(t *testing.T) {
+	cases := []struct {
+		name   string
+		caller string
+		config string
+		want   bool
+	}{
+		{"exact assumed-role match", okCaller, cfgRole, true},
+		{"plain role ARN caller (defensive)", plainRole, cfgRole, true},
+		{"different role name", "arn:aws:sts::123456789012:assumed-role/some-other-role/sess", cfgRole, false},
+		{"different account", "arn:aws:sts::999999999999:assumed-role/encounter-builder-api-production/sess", cfgRole, false},
+		{"empty config", okCaller, "", false},
+		{"empty caller", "", cfgRole, false},
+		{"malformed caller (not an arn)", "encounter-builder-api-production", cfgRole, false},
+		{"malformed caller (too few segments)", "arn:aws:sts::123456789012:assumed-role", cfgRole, false},
+		{"assumed-role without session", "arn:aws:sts::123456789012:assumed-role/encounter-builder-api-production", cfgRole, false},
+		{"role-name superstring", "arn:aws:sts::123456789012:assumed-role/encounter-builder-api-production-evil/sess", cfgRole, false},
+		{"role-name substring", "arn:aws:sts::123456789012:assumed-role/encounter-builder-api-prod/sess", cfgRole, false},
+		{"user ARN, not assumed-role", "arn:aws:iam::123456789012:user/encounter-builder-api-production", cfgRole, false},
+		{"empty role name in caller", "arn:aws:sts::123456789012:assumed-role//sess", cfgRole, false},
+		{"empty account in caller", "arn:aws:sts:::assumed-role/encounter-builder-api-production/sess", cfgRole, false},
+		{"malformed config (no role/ prefix)", okCaller, "arn:aws:iam::123456789012:user/encounter-builder-api-production", false},
+		{"malformed config (not an arn)", okCaller, "encounter-builder-api-production", false},
+		{"config with empty role name", okCaller, "arn:aws:iam::123456789012:role/", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := IsServiceReleaseCaller(c.caller, c.config); got != c.want {
+				t.Fatalf("IsServiceReleaseCaller(%q, %q) = %v, want %v", c.caller, c.config, got, c.want)
+			}
+		})
+	}
+}
+
+// doWithIAM routes a request whose context carries an APIGW-v2 IAM authorizer
+// identity (userARN), as the Function URL's AWS_IAM auth would deliver it.
+func doWithIAM(t *testing.T, router http.Handler, method, rawPath, userARN, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	evt := events.APIGatewayV2HTTPRequest{
+		RawPath: rawPath,
+		Body:    body,
+		RequestContext: events.APIGatewayV2HTTPRequestContext{
+			HTTP: events.APIGatewayV2HTTPRequestContextHTTPDescription{Method: method, Path: rawPath},
+			Authorizer: &events.APIGatewayV2HTTPRequestContextAuthorizerDescription{
+				IAM: &events.APIGatewayV2HTTPRequestContextAuthorizerIAMDescription{UserARN: userARN},
+			},
+		},
+	}
+	req, err := (&core.RequestAccessorV2{}).EventToRequestWithContext(context.Background(), evt)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+// With a matching service role, a release is authorized WITHOUT a lets-roll GM
+// check — the stub is configured to 403 (amGM=false), so success proves bypass.
+func TestRelease_ServiceRole_BypassesGMCheck(t *testing.T) {
+	h, _ := newHandler(t, false, 0) // lets-roll would report non-GM → 403 if consulted
+	h.cfg.ServiceReleaseRoleARN = cfgRole
+
+	rec := doWithIAM(t, partyRoutes(h), http.MethodPost, relPath, okCaller,
+		`{"client_ulid":"S1","coins":{"gp":10},"items":[{"ref":{"game_id":"g"},"name":"x","qty":1}]}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("service release = %d, want 201 (GM check must be bypassed); body=%s", rec.Code, rec.Body)
+	}
+}
+
+// A non-matching IAM caller falls through to requireGM → 403 via the stub.
+func TestRelease_NonMatchingServiceRole_FallsThroughToGM(t *testing.T) {
+	h, _ := newHandler(t, false, 0)
+	h.cfg.ServiceReleaseRoleARN = cfgRole
+
+	wrong := "arn:aws:sts::123456789012:assumed-role/some-other-service/sess"
+	rec := doWithIAM(t, partyRoutes(h), http.MethodPost, relPath, wrong,
+		`{"client_ulid":"S2","items":[{"ref":{"game_id":"g"},"name":"x","qty":1}]}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("non-matching role = %d, want 403 (fall through to GM); body=%s", rec.Code, rec.Body)
+	}
+}
+
+// A matching service role on the config, but a GM lets-roll stub: still 201 via
+// the service path (identity, not bearer).
+func TestRelease_ServiceRole_WithGMStub(t *testing.T) {
+	h, _ := newHandler(t, true, 0)
+	h.cfg.ServiceReleaseRoleARN = cfgRole
+	rec := doWithIAM(t, partyRoutes(h), http.MethodPost, relPath, okCaller,
+		`{"client_ulid":"S3","items":[{"ref":{"game_id":"g"},"name":"x","qty":1}]}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("service release (GM stub) = %d, want 201; body=%s", rec.Code, rec.Body)
+	}
+}
+
+// Feature-off safety: with ServiceReleaseRoleARN unset, a matching IAM caller is
+// ignored and the route behaves exactly like requireGM (403 for a non-GM).
+func TestRelease_ServiceRoleUnset_IgnoresIAMCaller(t *testing.T) {
+	h, _ := newHandler(t, false, 0) // non-GM
+	// ServiceReleaseRoleARN left "" (disabled)
+	rec := doWithIAM(t, partyRoutes(h), http.MethodPost, relPath, okCaller,
+		`{"client_ulid":"S4","items":[{"ref":{"game_id":"g"},"name":"x","qty":1}]}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("feature-off with IAM caller = %d, want 403 (must behave like requireGM); body=%s", rec.Code, rec.Body)
+	}
+}
+
+// Sanity: callerUserARN returns "" on a plain request (no APIGW-v2 context).
+func TestCallerUserARN_AbsentContext(t *testing.T) {
+	if got := callerUserARN(context.Background()); got != "" {
+		t.Fatalf("callerUserARN(bare ctx) = %q, want empty", got)
+	}
+	// And a request already carrying only a raw token (GM-bearer path) has no IAM.
+	ctx := auth.WithRawToken(context.Background(), "bearer")
+	if got := callerUserARN(ctx); got != "" {
+		t.Fatalf("callerUserARN(bearer ctx) = %q, want empty", got)
+	}
+}

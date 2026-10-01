@@ -45,9 +45,10 @@ func BuildConfig(ctx context.Context, envDefault string) (Config, error) {
 	}
 
 	return Config{
-		Auth:     verifier,
-		Env:      env,
-		Store:    store.New(dynamodb.NewFromConfig(awsCfg), table),
-		LetsRoll: letsroll.New(issuer),
+		Auth:                  verifier,
+		Env:                   env,
+		Store:                 store.New(dynamodb.NewFromConfig(awsCfg), table),
+		LetsRoll:              letsroll.New(issuer),
+		ServiceReleaseRoleARN: os.Getenv("RELEASE_SERVICE_ROLE_ARN"), // empty = service-release path disabled
 	}, nil
 }

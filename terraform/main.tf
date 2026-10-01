@@ -16,8 +16,13 @@ provider "aws" {
   region = var.aws_region
 }
 
+data "aws_caller_identity" "current" {}
+
 locals {
   name = "party-treasure-api-${var.env}"
+  # The encounter-builder-api execution role is deterministically named
+  # encounter-builder-api-<env>; it is the only service allowed to post releases.
+  encounter_role_arn = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/encounter-builder-api-${var.env}"
   tags = {
     Project     = "party-treasure-api"
     Environment = var.env
@@ -115,10 +120,11 @@ resource "aws_lambda_function" "api" {
 
   environment {
     variables = {
-      ENV           = var.env
-      PARTY_TABLE   = aws_dynamodb_table.party.name
-      OIDC_ISSUER   = var.oidc_issuer
-      OIDC_AUDIENCE = var.oidc_audience
+      ENV                      = var.env
+      PARTY_TABLE              = aws_dynamodb_table.party.name
+      OIDC_ISSUER              = var.oidc_issuer
+      OIDC_AUDIENCE            = var.oidc_audience
+      RELEASE_SERVICE_ROLE_ARN = local.encounter_role_arn
     }
   }
 
@@ -137,3 +143,14 @@ resource "aws_lambda_function_url" "api" {
 # URL live in the infra-frontend `party-treasure-cf` module, NOT here — that
 # module owns the distribution, so it scopes each permission with
 # `source_arn = <distribution.arn>`. Matches the encounter-builder-cf pattern.
+
+# Let the encounter-builder-api execution role SigV4-invoke this Function URL
+# directly (the trusted service-release path). 5b adds the matching invoke grant
+# on the encounter side, scoped to this Lambda's ARN (see lambda_function_arn).
+resource "aws_lambda_permission" "encounter_invoke_url" {
+  statement_id           = "AllowEncounterBuilderInvokeFunctionUrl"
+  action                 = "lambda:InvokeFunctionUrl"
+  function_name          = aws_lambda_function.api.function_name
+  principal              = local.encounter_role_arn
+  function_url_auth_type = "AWS_IAM"
+}

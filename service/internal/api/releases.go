@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/521studios/party-treasure-api/internal/auth"
@@ -13,6 +14,7 @@ import (
 	"github.com/521studios/party-treasure-api/internal/model"
 	"github.com/521studios/party-treasure-api/internal/store"
 	"github.com/521studios/party-treasure-api/internal/ulid"
+	core "github.com/awslabs/aws-lambda-go-api-proxy/core"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -68,6 +70,109 @@ func (h *handler) requireGM(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(withGM(r.Context(), true)))
 	})
+}
+
+// requireReleaseAuth gates POST /releases. A release is authorized by EITHER the
+// trusted encounter-builder-api service role (SigV4 caller identity, when
+// configured) OR — the existing path — the campaign's GM OIDC bearer. Nothing
+// else. The service path is disabled when ServiceReleaseRoleARN is empty, so an
+// unconfigured deploy behaves exactly like requireGM.
+func (h *handler) requireReleaseAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h.cfg.ServiceReleaseRoleARN != "" &&
+			IsServiceReleaseCaller(callerUserARN(r.Context()), h.cfg.ServiceReleaseRoleARN) {
+			// Trusted service release: it is GM-authorized by identity; do NOT
+			// call lets-roll.
+			next.ServeHTTP(w, r.WithContext(withGM(r.Context(), true)))
+			return
+		}
+		// Fall through to the unchanged GM-bearer path.
+		h.requireGM(next).ServeHTTP(w, r)
+	})
+}
+
+// callerUserARN returns the SigV4 caller's IAM user ARN that the Function URL's
+// AWS_IAM authorizer puts on the APIGW-v2 request context, or "" when absent
+// (local server, or no IAM authorizer — e.g. the GM-bearer path).
+func callerUserARN(ctx context.Context) string {
+	rc, ok := core.GetAPIGatewayV2ContextFromContext(ctx)
+	if !ok || rc.Authorizer == nil || rc.Authorizer.IAM == nil {
+		return ""
+	}
+	return rc.Authorizer.IAM.UserARN
+}
+
+// IsServiceReleaseCaller reports whether a SigV4 caller identity is EXACTLY the
+// configured service role. A loose match would let any IAM principal inject loot,
+// so it requires exact string equality on BOTH the account id AND the role name
+// — no substring/prefix/contains matching, and malformed ARNs are rejected.
+//
+// configuredRoleARN is a role ARN:
+//
+//	arn:aws:iam::123:role/encounter-builder-api-production
+//
+// callerUserARN from a SigV4 assumed-role call is:
+//
+//	arn:aws:sts::123:assumed-role/encounter-builder-api-production/<session>
+//
+// A plain role ARN as the caller is also accepted (defensive), still exact-match.
+func IsServiceReleaseCaller(callerUserARN, configuredRoleARN string) bool {
+	if callerUserARN == "" || configuredRoleARN == "" {
+		return false
+	}
+	wantAcct, wantRole, ok := parseConfiguredRoleARN(configuredRoleARN)
+	if !ok {
+		return false
+	}
+	gotAcct, gotRole, ok := parseCallerRoleName(callerUserARN)
+	if !ok {
+		return false
+	}
+	return wantAcct == gotAcct && wantRole == gotRole
+}
+
+// parseConfiguredRoleARN extracts (account, roleName) from an IAM role ARN:
+// arn:aws:iam::<account>:role/<roleName>. The role name is everything after
+// "role/" (a path, if any, is part of it). Both must be non-empty.
+func parseConfiguredRoleARN(arn string) (account, role string, ok bool) {
+	p := strings.Split(arn, ":")
+	if len(p) != 6 || p[0] != "arn" {
+		return "", "", false
+	}
+	account = p[4]
+	role, found := strings.CutPrefix(p[5], "role/")
+	if account == "" || !found || role == "" {
+		return "", "", false
+	}
+	return account, role, true
+}
+
+// parseCallerRoleName extracts (account, roleName) from a SigV4 caller ARN. It
+// accepts an STS assumed-role ARN (role name = the segment between "assumed-role/"
+// and the next "/") or, defensively, a plain IAM role ARN. Anything else (e.g. a
+// user ARN) is rejected.
+func parseCallerRoleName(arn string) (account, role string, ok bool) {
+	p := strings.Split(arn, ":")
+	if len(p) != 6 || p[0] != "arn" {
+		return "", "", false
+	}
+	account = p[4]
+	if account == "" {
+		return "", "", false
+	}
+	resource := p[5]
+	if rest, found := strings.CutPrefix(resource, "assumed-role/"); found {
+		// Require role/session form: role name is up to the next "/".
+		name, session, hasSession := strings.Cut(rest, "/")
+		if !hasSession || name == "" || session == "" {
+			return "", "", false
+		}
+		return account, name, true
+	}
+	if name, found := strings.CutPrefix(resource, "role/"); found && name != "" {
+		return account, name, true
+	}
+	return "", "", false
 }
 
 // releaseResult / treasureResult are the response envelopes.
