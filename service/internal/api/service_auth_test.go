@@ -41,6 +41,11 @@ func TestIsServiceReleaseCaller(t *testing.T) {
 		{"malformed config (no role/ prefix)", okCaller, "arn:aws:iam::123456789012:user/encounter-builder-api-production", false},
 		{"malformed config (not an arn)", okCaller, "encounter-builder-api-production", false},
 		{"config with empty role name", okCaller, "arn:aws:iam::123456789012:role/", false},
+		// A configured role WITH an IAM path keeps the path in the parsed name, but an
+		// STS assumed-role caller ARN never carries a path — so it fails CLOSED (no
+		// match) rather than loosely matching on the bare name. (terraform uses a
+		// pathless role; this pins the documented asymmetry.)
+		{"config role has a path, pathless caller → fail-closed", okCaller, "arn:aws:iam::123456789012:role/some/path/encounter-builder-api-production", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -121,6 +126,32 @@ func TestRelease_ServiceRoleUnset_IgnoresIAMCaller(t *testing.T) {
 		`{"client_ulid":"S4","items":[{"ref":{"game_id":"g"},"name":"x","qty":1}]}`)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("feature-off with IAM caller = %d, want 403 (must behave like requireGM); body=%s", rec.Code, rec.Body)
+	}
+}
+
+// callerUserARN returns "" for a present-but-partial APIGW-v2 context — a nil
+// Authorizer (no IAM auth) or an Authorizer without an IAM block (e.g. a JWT
+// authorizer) must not panic and must yield no service identity.
+func TestCallerUserARN_PartialContext(t *testing.T) {
+	mk := func(auth *events.APIGatewayV2HTTPRequestContextAuthorizerDescription) context.Context {
+		evt := events.APIGatewayV2HTTPRequest{
+			RawPath: "/x",
+			RequestContext: events.APIGatewayV2HTTPRequestContext{
+				HTTP:       events.APIGatewayV2HTTPRequestContextHTTPDescription{Method: "GET", Path: "/x"},
+				Authorizer: auth,
+			},
+		}
+		req, err := (&core.RequestAccessorV2{}).EventToRequestWithContext(context.Background(), evt)
+		if err != nil {
+			t.Fatalf("build request: %v", err)
+		}
+		return req.Context()
+	}
+	if got := callerUserARN(mk(nil)); got != "" { // nil Authorizer
+		t.Fatalf("nil-authorizer ctx = %q, want empty", got)
+	}
+	if got := callerUserARN(mk(&events.APIGatewayV2HTTPRequestContextAuthorizerDescription{})); got != "" { // Authorizer, no IAM
+		t.Fatalf("authorizer-without-iam ctx = %q, want empty", got)
 	}
 }
 
