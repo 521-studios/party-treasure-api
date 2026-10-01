@@ -44,15 +44,19 @@ func NewRouter(cfg Config) *chi.Mux {
 	// Public: liveness/readiness, no auth.
 	r.Get("/api/party/healthz", h.health)
 
+	// Releasing loot is authorized by EITHER the trusted encounter-builder-api
+	// service role (SigV4 caller identity, no OIDC bearer) OR a GM bearer. It must
+	// sit OUTSIDE the blanket bearer group below — a service call carries no bearer,
+	// so cfg.Auth.Middleware would 401 it before its identity is ever checked.
+	// requireReleaseAuth does the bearer verification itself on the GM fall-through.
+	r.With(h.requireReleaseAuth).Post("/api/party/parties/{gameID}/releases", h.createRelease)
+
 	// Everything below requires a valid lets-roll OIDC bearer token.
 	r.Group(func(r chi.Router) {
 		r.Use(cfg.Auth.Middleware)
 		r.Get("/api/party/me", h.me)
 
 		r.Route("/api/party/parties/{gameID}", func(r chi.Router) {
-			// Releasing loot into the party pool is authorized by EITHER a GM
-			// bearer OR the trusted encounter-builder-api service role (SigV4).
-			r.With(h.requireReleaseAuth).Post("/releases", h.createRelease)
 			// Item lifecycle mutations (assign/for_sale/status/identify) are GM-only.
 			r.With(h.requireGM).Patch("/items/{itemID}", h.updateItem)
 			// Currency moves (assign/split/adjust) into the ledger are GM-only.

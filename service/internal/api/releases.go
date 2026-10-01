@@ -77,17 +77,29 @@ func (h *handler) requireGM(next http.Handler) http.Handler {
 // configured) OR — the existing path — the campaign's GM OIDC bearer. Nothing
 // else. The service path is disabled when ServiceReleaseRoleARN is empty, so an
 // unconfigured deploy behaves exactly like requireGM.
+//
+// This route lives OUTSIDE the router's blanket bearer group (so the no-bearer
+// service call isn't 401'd before its identity is checked), so on the GM
+// fall-through this gate applies the OIDC bearer verifier itself.
 func (h *handler) requireReleaseAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if h.cfg.ServiceReleaseRoleARN != "" &&
 			IsServiceReleaseCaller(callerUserARN(r.Context()), h.cfg.ServiceReleaseRoleARN) {
 			// Trusted service release: it is GM-authorized by identity; do NOT
-			// call lets-roll.
+			// verify a bearer or call lets-roll.
 			next.ServeHTTP(w, r.WithContext(withGM(r.Context(), true)))
 			return
 		}
-		// Fall through to the unchanged GM-bearer path.
-		h.requireGM(next).ServeHTTP(w, r)
+		// GM-bearer fall-through. In production cfg.Auth is the only verifier for
+		// this route (it's outside the group), so verify the bearer here, then do
+		// the GM membership check. Tests seed a verified token on the context and
+		// leave cfg.Auth nil, so skip straight to the GM check in that case.
+		gmGate := h.requireGM(next)
+		if h.cfg.Auth != nil {
+			h.cfg.Auth.Middleware(gmGate).ServeHTTP(w, r)
+			return
+		}
+		gmGate.ServeHTTP(w, r)
 	})
 }
 
