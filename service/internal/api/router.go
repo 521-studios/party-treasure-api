@@ -47,6 +47,8 @@ func NewRouter(cfg Config) *chi.Mux {
 		r.Route("/api/party/parties/{gameID}", func(r chi.Router) {
 			// Releasing loot into the party pool is GM-only.
 			r.With(h.requireGM).Post("/releases", h.createRelease)
+			// Item lifecycle mutations (assign/for_sale/status/identify) are GM-only.
+			r.With(h.requireGM).Patch("/items/{itemID}", h.updateItem)
 			// Viewing the party's treasure is open to any campaign member; a
 			// non-GM sees masked-unidentified items with their identity hidden.
 			r.With(h.requireMember).Get("/treasure", h.getTreasure)

@@ -201,6 +201,101 @@ type ItemInput struct {
 	SaleClass  SaleClass  `json:"sale_class,omitempty"`
 }
 
+// ItemUpdate is the PATCH body for an item's lifecycle. Every field is a pointer
+// so an omitted field (nil) is distinguishable from one set to its zero value.
+// Note is an optional free-form note the GM attaches to the resulting history
+// event; it is not a field on Item.
+type ItemUpdate struct {
+	Owner       *string `json:"owner,omitempty"`
+	ForSale     *bool   `json:"for_sale,omitempty"`
+	SalePercent *int    `json:"sale_percent,omitempty"`
+	Status      *string `json:"status,omitempty"`
+	Identified  *bool   `json:"identified,omitempty"`
+	Masked      *bool   `json:"masked,omitempty"`
+	MaskLabel   *string `json:"mask_label,omitempty"`
+	IdentifyDC  *int    `json:"identify_dc,omitempty"`
+	Name        *string `json:"name,omitempty"`
+	Note        *string `json:"note,omitempty"`
+}
+
+// ApplyItemUpdate returns a copy of it with up applied, validated, and any
+// meaningful change recorded as an append-only ItemEvent at now. It is pure: the
+// input (including its History slice) is never mutated. A bad value fails
+// Validate and the error is returned with no partial result. A no-op update
+// appends no history and returns the item unchanged (still valid).
+func ApplyItemUpdate(it Item, up ItemUpdate, now time.Time) (Item, error) {
+	// Copy History so appending below never mutates the caller's slice.
+	out := it
+	out.History = append([]ItemEvent(nil), it.History...)
+
+	var events []ItemEvent  // owner/status/for_sale/identified events, in order
+	updatedChanged := false // any of sale_percent/mask_label/identify_dc/masked/name
+
+	if up.Owner != nil && *up.Owner != out.Owner {
+		out.Owner = *up.Owner
+		events = append(events, ItemEvent{At: now, Kind: "assigned", Note: *up.Owner})
+	}
+	if up.Status != nil && *up.Status != out.Status {
+		out.Status = *up.Status
+		events = append(events, ItemEvent{At: now, Kind: "status:" + *up.Status})
+	}
+	if up.ForSale != nil && *up.ForSale != out.ForSale {
+		out.ForSale = *up.ForSale
+		kind := "unlisted"
+		if *up.ForSale {
+			kind = "listed"
+		}
+		events = append(events, ItemEvent{At: now, Kind: kind})
+	}
+	if up.Identified != nil && *up.Identified != out.Identified {
+		out.Identified = *up.Identified
+		kind := "unidentified"
+		if *up.Identified {
+			kind = "identified"
+		}
+		events = append(events, ItemEvent{At: now, Kind: kind})
+	}
+	if up.SalePercent != nil && *up.SalePercent != out.SalePercent {
+		out.SalePercent = *up.SalePercent
+		updatedChanged = true
+	}
+	if up.MaskLabel != nil && *up.MaskLabel != out.MaskLabel {
+		out.MaskLabel = *up.MaskLabel
+		updatedChanged = true
+	}
+	if up.IdentifyDC != nil && *up.IdentifyDC != out.IdentifyDC {
+		out.IdentifyDC = *up.IdentifyDC
+		updatedChanged = true
+	}
+	if up.Masked != nil && *up.Masked != out.Masked {
+		out.Masked = *up.Masked
+		updatedChanged = true
+	}
+	if up.Name != nil && *up.Name != out.Name {
+		out.Name = *up.Name
+		updatedChanged = true
+	}
+	if updatedChanged {
+		events = append(events, ItemEvent{At: now, Kind: "updated"})
+	}
+
+	// Attach the note to the primary event (first = owner/status/for_sale/
+	// identified if any, else the "updated" event), else a standalone "note".
+	if up.Note != nil && *up.Note != "" {
+		if len(events) > 0 {
+			events[0].Note = *up.Note
+		} else {
+			events = append(events, ItemEvent{At: now, Kind: "note", Note: *up.Note})
+		}
+	}
+
+	if err := out.Validate(); err != nil {
+		return Item{}, err
+	}
+	out.History = append(out.History, events...)
+	return out, nil
+}
+
 // ReleaseInput is the POST /releases body: the idempotency key, the items to add
 // to the pool, and the coins dropped with them.
 type ReleaseInput struct {
