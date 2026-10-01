@@ -186,6 +186,9 @@ const (
 	LedgerSplit   = "split"
 	LedgerAssign  = "assign"
 	LedgerAdjust  = "adjust"
+	// LedgerTrade is the coin leg of an accepted trade. It is never accepted by the
+	// POST /ledger endpoint — trades build their own entry internally (see trades.go).
+	LedgerTrade = "trade"
 )
 
 // Add returns the per-denomination sum of two currencies.
@@ -486,6 +489,86 @@ func (in *ReleaseInput) Validate() error {
 		if c < 0 {
 			return fmt.Errorf("coin amounts must be >= 0")
 		}
+	}
+	return nil
+}
+
+// validOwner reports whether o is a trade/transfer-valid owner: the party pool or
+// a non-empty CHARACTER#<id>.
+func validOwner(o string) bool { return o == OwnerPool || validCharOwner(o) }
+
+// CanCover reports whether balance covers coins in every denomination (no
+// cross-denomination conversion — each denomination must independently suffice).
+// Used at accept time to confirm the sender still holds the coins they offered.
+func CanCover(balance, coins Currency) bool {
+	return balance.CP >= coins.CP && balance.SP >= coins.SP &&
+		balance.GP >= coins.GP && balance.PP >= coins.PP
+}
+
+// Trade status lifecycle: offered → accepted | declined | cancelled (terminal).
+const (
+	TradeOffered   = "offered"
+	TradeAccepted  = "accepted"
+	TradeDeclined  = "declined"
+	TradeCancelled = "cancelled"
+)
+
+var validTradeStatuses = map[string]bool{
+	TradeOffered: true, TradeAccepted: true, TradeDeclined: true, TradeCancelled: true,
+}
+
+// Trade is a proposed move of items + coins from one owner to another
+// (PK PARTY#<game_id>, SK TRADE#<ulid>). It is resolved by accept/decline/cancel;
+// only an accept transfers anything. ResolvedAt is set when it leaves "offered".
+type Trade struct {
+	ID         string     `json:"id"`
+	From       string     `json:"from"`
+	To         string     `json:"to"`
+	ItemIDs    []string   `json:"item_ids,omitempty"`
+	Coins      Currency   `json:"coins"`
+	Status     string     `json:"status"`
+	Note       string     `json:"note,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	ResolvedAt *time.Time `json:"resolved_at,omitempty"`
+}
+
+// TradeInput is the POST /trades body: who's moving what to whom.
+type TradeInput struct {
+	From    string   `json:"from"`
+	To      string   `json:"to"`
+	ItemIDs []string `json:"item_ids,omitempty"`
+	Coins   Currency `json:"coins"`
+	Note    string   `json:"note,omitempty"`
+	// ClientULID, when supplied, becomes the trade's id and makes the offer
+	// idempotent: a replay returns the prior trade instead of creating a duplicate.
+	ClientULID string `json:"client_ulid,omitempty"`
+}
+
+// Validate normalizes (dedupes item_ids) and checks a trade offer in place. A
+// trade must move something: at least one item or a non-zero coin amount.
+func (in *TradeInput) Validate() error {
+	if !validOwner(in.From) {
+		return fmt.Errorf("from must be %q or CHARACTER#<id>", OwnerPool)
+	}
+	if !validOwner(in.To) {
+		return fmt.Errorf("to must be %q or CHARACTER#<id>", OwnerPool)
+	}
+	if in.From == in.To {
+		return fmt.Errorf("from and to must differ")
+	}
+	for _, c := range []int{in.Coins.CP, in.Coins.SP, in.Coins.GP, in.Coins.PP} {
+		if c < 0 {
+			return fmt.Errorf("coin amounts must be >= 0")
+		}
+	}
+	for _, id := range in.ItemIDs {
+		if strings.TrimSpace(id) == "" {
+			return fmt.Errorf("item_ids must not contain empty values")
+		}
+	}
+	in.ItemIDs = dedup(in.ItemIDs)
+	if len(in.ItemIDs) == 0 && IsZeroCurrency(in.Coins) {
+		return fmt.Errorf("a trade must move at least one item or some coins")
 	}
 	return nil
 }

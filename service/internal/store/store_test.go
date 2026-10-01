@@ -193,3 +193,63 @@ func TestStore_LedgerAndFindRelease(t *testing.T) {
 		t.Fatalf("ListLedger = %d, want 2", len(list))
 	}
 }
+
+func TestStore_TradeRoundTripAndIsolation(t *testing.T) {
+	st := New(newFake(), "t")
+	ctx := context.Background()
+
+	if _, found, err := st.GetTrade(ctx, "g1", "TRADEA"); err != nil || found {
+		t.Fatalf("GetTrade unset = (found=%v, err=%v), want not-found", found, err)
+	}
+
+	tr := model.Trade{
+		ID: "TRADEA", From: model.OwnerPool, To: "CHARACTER#1",
+		ItemIDs: []string{"ITEMA"}, Coins: model.Currency{GP: 5},
+		Status: model.TradeOffered, CreatedAt: time.Now().UTC().Truncate(time.Second),
+	}
+	if err := st.PutTrade(ctx, "g1", tr); err != nil {
+		t.Fatalf("PutTrade: %v", err)
+	}
+	if err := st.PutTrade(ctx, "g1", model.Trade{ID: "TRADEB", From: "CHARACTER#1", To: model.OwnerPool, Coins: model.Currency{GP: 1}, Status: model.TradeDeclined}); err != nil {
+		t.Fatalf("PutTrade: %v", err)
+	}
+	if err := st.PutTrade(ctx, "g2", model.Trade{ID: "TRADEC", Status: model.TradeOffered}); err != nil { // other party
+		t.Fatalf("PutTrade: %v", err)
+	}
+
+	got, found, err := st.GetTrade(ctx, "g1", "TRADEA")
+	if err != nil || !found {
+		t.Fatalf("GetTrade = (found=%v, err=%v), want found", found, err)
+	}
+	if got.To != "CHARACTER#1" || len(got.ItemIDs) != 1 || got.Coins.GP != 5 {
+		t.Fatalf("trade round-trip lost fields: %+v", got)
+	}
+
+	trades, err := st.ListTrades(ctx, "g1")
+	if err != nil {
+		t.Fatalf("ListTrades: %v", err)
+	}
+	if len(trades) != 2 {
+		t.Fatalf("ListTrades = %d, want 2 (must not leak the other party)", len(trades))
+	}
+	if trades[0].ID != "TRADEA" || trades[1].ID != "TRADEB" {
+		t.Fatalf("ListTrades not id-sorted: %v", trades)
+	}
+
+	// TRADE# must be isolated from ITEM#/LEDGER#: a trade must not surface in those.
+	if err := st.PutItem(ctx, "g1", sampleItem("ITEMA")); err != nil {
+		t.Fatalf("PutItem: %v", err)
+	}
+	if err := st.PutLedger(ctx, "g1", model.LedgerEntry{ID: "LED1", Kind: model.LedgerAdjust}); err != nil {
+		t.Fatalf("PutLedger: %v", err)
+	}
+	if items, _ := st.ListItems(ctx, "g1"); len(items) != 1 {
+		t.Fatalf("ListItems picked up trades/ledger: %d, want 1", len(items))
+	}
+	if ledger, _ := st.ListLedger(ctx, "g1"); len(ledger) != 1 {
+		t.Fatalf("ListLedger picked up trades/items: %d, want 1", len(ledger))
+	}
+	if trades, _ := st.ListTrades(ctx, "g1"); len(trades) != 2 {
+		t.Fatalf("ListTrades picked up items/ledger: %d, want 2", len(trades))
+	}
+}

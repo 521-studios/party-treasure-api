@@ -67,6 +67,11 @@ func partyRoutes(h *handler) http.Handler {
 		r.With(h.requireGM).Patch("/items/{itemID}", h.updateItem)
 		r.With(h.requireGM).Post("/ledger", h.createLedgerEntry)
 		r.With(h.requireMember).Get("/treasure", h.getTreasure)
+		r.With(h.requireMember).Post("/trades", h.createTrade)
+		r.With(h.requireMember).Get("/trades", h.listTrades)
+		r.With(h.requireMember).Post("/trades/{tradeID}/accept", h.acceptTrade)
+		r.With(h.requireMember).Post("/trades/{tradeID}/decline", h.declineTrade)
+		r.With(h.requireMember).Post("/trades/{tradeID}/cancel", h.cancelTrade)
 	})
 	return r
 }
