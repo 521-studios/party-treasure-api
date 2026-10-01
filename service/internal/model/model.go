@@ -188,6 +188,156 @@ const (
 	LedgerAdjust  = "adjust"
 )
 
+// Add returns the per-denomination sum of two currencies.
+func Add(a, b Currency) Currency {
+	return Currency{CP: a.CP + b.CP, SP: a.SP + b.SP, GP: a.GP + b.GP, PP: a.PP + b.PP}
+}
+
+// Neg returns the per-denomination negation of a currency (a debit).
+func Neg(c Currency) Currency {
+	return Currency{CP: -c.CP, SP: -c.SP, GP: -c.GP, PP: -c.PP}
+}
+
+// IsZeroCurrency reports whether every denomination is zero.
+func IsZeroCurrency(c Currency) bool {
+	return c.CP == 0 && c.SP == 0 && c.GP == 0 && c.PP == 0
+}
+
+// EvenSplit distributes each denomination of total evenly among owners: each gets
+// total/len(owners), and the remainder (total % n) stays in POOL (never debited).
+// It returns, per denomination with a non-zero share, one {POOL, -(share*n)} debit
+// plus one {owner, +share} credit per owner — so the net per denomination is zero.
+// len(owners)==0 → nil.
+func EvenSplit(total Currency, owners []string) []Allocation {
+	n := len(owners)
+	if n == 0 {
+		return nil
+	}
+	share := Currency{CP: total.CP / n, SP: total.SP / n, GP: total.GP / n, PP: total.PP / n}
+	if IsZeroCurrency(share) {
+		return nil // nothing divides evenly; the whole amount stays in POOL
+	}
+	debit := Currency{CP: share.CP * n, SP: share.SP * n, GP: share.GP * n, PP: share.PP * n}
+	out := make([]Allocation, 0, n+1)
+	out = append(out, Allocation{Owner: OwnerPool, Coins: Neg(debit)})
+	for _, o := range owners {
+		out = append(out, Allocation{Owner: o, Coins: share})
+	}
+	return out
+}
+
+// Balances replays the ledger into per-owner running totals. An entry WITH
+// Allocations applies each signed allocation to its owner; an entry with NO
+// Allocations (a slice-1 release, or a sale) credits its Coins to POOL. The
+// returned map is keyed by owner ("POOL", "CHARACTER#<id>").
+func Balances(entries []LedgerEntry) map[string]Currency {
+	bal := map[string]Currency{}
+	for _, e := range entries {
+		if len(e.Allocations) == 0 {
+			// Only money-IN kinds credit their Coins to the pool. A split/assign/
+			// adjust with no allocations moved nothing (e.g. a split too small to
+			// divide into whole coins returns nil) — crediting Coins there would
+			// inflate the pool with money that was only ever redistributed.
+			if e.Kind == LedgerRelease || e.Kind == LedgerSale {
+				bal[OwnerPool] = Add(bal[OwnerPool], e.Coins)
+			}
+			continue
+		}
+		for _, a := range e.Allocations {
+			bal[a.Owner] = Add(bal[a.Owner], a.Coins)
+		}
+	}
+	return bal
+}
+
+// LedgerInput is the POST /ledger body for a currency move. Exactly one of
+// To/Among/Owner is meaningful, selected by Kind (assign/split/adjust). The server
+// builds the signed Allocations from it, so the client never duplicates split math.
+type LedgerInput struct {
+	Kind string `json:"kind"`
+	// ClientULID, when supplied, becomes the entry's id and makes the write
+	// idempotent: a retried/double-submitted currency move with the same id
+	// returns the prior entry instead of moving money twice (mirrors release).
+	ClientULID string   `json:"client_ulid,omitempty"`
+	To         string   `json:"to,omitempty"`    // assign: recipient owner
+	Among      []string `json:"among,omitempty"` // split: recipient owners
+	Owner      string   `json:"owner,omitempty"` // adjust: owner to correct
+	Coins      Currency `json:"coins"`
+	Note       string   `json:"note,omitempty"`
+}
+
+// validCharOwner reports whether o is a non-POOL character owner ("CHARACTER#<id>").
+func validCharOwner(o string) bool {
+	return strings.HasPrefix(o, "CHARACTER#") && len(o) > len("CHARACTER#")
+}
+
+// Validate checks a currency-move request. release/sale are NOT created here.
+func (in *LedgerInput) Validate() error {
+	nonNeg := func() error {
+		for _, c := range []int{in.Coins.CP, in.Coins.SP, in.Coins.GP, in.Coins.PP} {
+			if c < 0 {
+				return fmt.Errorf("coin amounts must be >= 0")
+			}
+		}
+		return nil
+	}
+	if IsZeroCurrency(in.Coins) {
+		return fmt.Errorf("coins must not be all zero")
+	}
+	switch in.Kind {
+	case LedgerAssign:
+		if !validCharOwner(in.To) {
+			return fmt.Errorf("assign: to must be a CHARACTER#<id> owner")
+		}
+		return nonNeg()
+	case LedgerSplit:
+		if len(in.Among) == 0 {
+			return fmt.Errorf("split: among must list at least one owner")
+		}
+		for _, o := range in.Among {
+			if !validCharOwner(o) {
+				return fmt.Errorf("split: among must be CHARACTER#<id> owners (got %q)", o)
+			}
+		}
+		return nonNeg()
+	case LedgerAdjust:
+		if in.Owner != OwnerPool && !validCharOwner(in.Owner) {
+			return fmt.Errorf("adjust: owner must be %q or CHARACTER#<id>", OwnerPool)
+		}
+		return nil // adjust allows negative coins (a signed correction)
+	default:
+		return fmt.Errorf("invalid kind %q (want assign/split/adjust)", in.Kind)
+	}
+}
+
+// BuildLedgerEntry constructs the ledger entry with server-built signed
+// allocations for a validated LedgerInput. Pure. Assumes in.Validate passed.
+func BuildLedgerEntry(in LedgerInput, id string, now time.Time) LedgerEntry {
+	e := LedgerEntry{ID: id, Kind: in.Kind, Coins: in.Coins, Note: in.Note, At: now}
+	switch in.Kind {
+	case LedgerAssign:
+		e.Allocations = []Allocation{{Owner: OwnerPool, Coins: Neg(in.Coins)}, {Owner: in.To, Coins: in.Coins}}
+	case LedgerSplit:
+		e.Allocations = EvenSplit(in.Coins, dedup(in.Among))
+	case LedgerAdjust:
+		e.Allocations = []Allocation{{Owner: in.Owner, Coins: in.Coins}}
+	}
+	return e
+}
+
+// dedup returns owners with duplicates removed, preserving first-seen order.
+func dedup(owners []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(owners))
+	for _, o := range owners {
+		if !seen[o] {
+			seen[o] = true
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
 // ItemInput is the client-writable shape for one released item. Server-owned
 // fields (id, owner, status, identified, history) are not here — the handler maps
 // a validated input onto a server-owned Item.

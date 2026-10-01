@@ -77,8 +77,9 @@ type releaseResult struct {
 }
 
 type treasureResult struct {
-	Items  []model.Item        `json:"items"`
-	Ledger []model.LedgerEntry `json:"ledger"`
+	Items    []model.Item              `json:"items"`
+	Ledger   []model.LedgerEntry       `json:"ledger"`
+	Balances map[string]model.Currency `json:"balances"`
 }
 
 // createRelease records loot handed to the party: one held, pool-owned Item per
@@ -221,7 +222,7 @@ func (h *handler) getTreasure(w http.ResponseWriter, r *http.Request) {
 	for i, it := range items {
 		view[i] = model.MaskItemFor(it, gm)
 	}
-	writeJSON(w, http.StatusOK, treasureResult{Items: view, Ledger: ledger})
+	writeJSON(w, http.StatusOK, treasureResult{Items: view, Ledger: ledger, Balances: model.Balances(ledger)})
 }
 
 func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {

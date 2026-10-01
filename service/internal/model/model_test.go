@@ -320,6 +320,205 @@ func TestReleaseInputValidate(t *testing.T) {
 	}
 }
 
+// --- slice 3: currency + ledger ---
+
+func TestCurrencyHelpers(t *testing.T) {
+	a := Currency{CP: 1, SP: 2, GP: 3, PP: 4}
+	b := Currency{CP: 10, SP: 20, GP: 30, PP: 40}
+	if got := Add(a, b); got != (Currency{CP: 11, SP: 22, GP: 33, PP: 44}) {
+		t.Fatalf("Add = %+v", got)
+	}
+	if got := Neg(a); got != (Currency{CP: -1, SP: -2, GP: -3, PP: -4}) {
+		t.Fatalf("Neg = %+v", got)
+	}
+	if !IsZeroCurrency(Currency{}) || IsZeroCurrency(a) {
+		t.Fatal("IsZeroCurrency wrong")
+	}
+}
+
+// netOf sums a slice of allocations into a single currency, for net-zero checks.
+func netOf(allocs []Allocation) Currency {
+	var sum Currency
+	for _, a := range allocs {
+		sum = Add(sum, a.Coins)
+	}
+	return sum
+}
+
+func TestEvenSplit_EvenDivide(t *testing.T) {
+	got := EvenSplit(Currency{GP: 90}, []string{"CHARACTER#1", "CHARACTER#2", "CHARACTER#3"})
+	// one POOL debit + 3 credits, net zero, each char gets 30gp.
+	if len(got) != 4 {
+		t.Fatalf("allocs = %+v, want 4", got)
+	}
+	if got[0].Owner != OwnerPool || got[0].Coins != (Currency{GP: -90}) {
+		t.Fatalf("pool debit wrong: %+v", got[0])
+	}
+	for _, a := range got[1:] {
+		if a.Coins != (Currency{GP: 30}) {
+			t.Fatalf("share wrong for %s: %+v", a.Owner, a.Coins)
+		}
+	}
+	if netOf(got) != (Currency{}) {
+		t.Fatalf("net per denomination not zero: %+v", netOf(got))
+	}
+}
+
+func TestEvenSplit_MixedDenominations(t *testing.T) {
+	// 2gp + 90cp among 3: gp share 0 (remainder 2gp stays POOL), cp share 30
+	// (debit 90cp, no remainder). Each denomination nets to zero independently.
+	got := EvenSplit(Currency{GP: 2, CP: 90}, []string{"CHARACTER#1", "CHARACTER#2", "CHARACTER#3"})
+	if got[0].Coins != (Currency{CP: -90}) { // GP:0 (not debited — remainder stays), CP:-90
+		t.Fatalf("pool debit = %+v, want {CP:-90} (2gp remainder stays in POOL)", got[0].Coins)
+	}
+	for _, a := range got[1:] {
+		if a.Coins != (Currency{CP: 30}) {
+			t.Fatalf("share = %+v, want {CP:30}", a.Coins)
+		}
+	}
+	if netOf(got) != (Currency{}) {
+		t.Fatalf("net not zero per denomination: %+v", netOf(got))
+	}
+}
+
+func TestEvenSplit_RemainderStaysPool(t *testing.T) {
+	// 100gp / 3 = 33 each, debit 99, remainder 1gp never leaves POOL.
+	got := EvenSplit(Currency{GP: 100}, []string{"CHARACTER#1", "CHARACTER#2", "CHARACTER#3"})
+	if got[0].Coins != (Currency{GP: -99}) {
+		t.Fatalf("pool debit = %+v, want -99gp (remainder 1 stays)", got[0].Coins)
+	}
+	for _, a := range got[1:] {
+		if a.Coins != (Currency{GP: 33}) {
+			t.Fatalf("share = %+v, want 33gp", a.Coins)
+		}
+	}
+	if netOf(got) != (Currency{}) {
+		t.Fatalf("net not zero: %+v", netOf(got))
+	}
+}
+
+func TestEvenSplit_SingleOwnerAndEmpty(t *testing.T) {
+	single := EvenSplit(Currency{GP: 10}, []string{"CHARACTER#1"})
+	if len(single) != 2 || single[0].Coins != (Currency{GP: -10}) || single[1].Coins != (Currency{GP: 10}) {
+		t.Fatalf("single-owner split wrong: %+v", single)
+	}
+	if EvenSplit(Currency{GP: 10}, nil) != nil {
+		t.Fatal("empty owners must return nil")
+	}
+}
+
+func TestBalances(t *testing.T) {
+	entries := []LedgerEntry{
+		// release: no allocations → credits POOL.
+		{ID: "a", Kind: LedgerRelease, Coins: Currency{GP: 100}},
+		// sale: no allocations → credits POOL.
+		{ID: "b", Kind: LedgerSale, Coins: Currency{GP: 50}},
+		// assign 30gp POOL→char1.
+		{ID: "c", Kind: LedgerAssign, Coins: Currency{GP: 30},
+			Allocations: []Allocation{{Owner: OwnerPool, Coins: Currency{GP: -30}}, {Owner: "CHARACTER#1", Coins: Currency{GP: 30}}}},
+		// split 90gp among two chars (debit 90, +45 each).
+		{ID: "d", Kind: LedgerSplit, Coins: Currency{GP: 90},
+			Allocations: EvenSplit(Currency{GP: 90}, []string{"CHARACTER#1", "CHARACTER#2"})},
+		// adjust: -5gp correction on char1.
+		{ID: "e", Kind: LedgerAdjust, Coins: Currency{GP: -5},
+			Allocations: []Allocation{{Owner: "CHARACTER#1", Coins: Currency{GP: -5}}}},
+	}
+	bal := Balances(entries)
+	// POOL: +100 +50 -30 -90 = 30
+	if bal[OwnerPool] != (Currency{GP: 30}) {
+		t.Fatalf("POOL = %+v, want 30gp", bal[OwnerPool])
+	}
+	// char1: +30 +45 -5 = 70
+	if bal["CHARACTER#1"] != (Currency{GP: 70}) {
+		t.Fatalf("char1 = %+v, want 70gp", bal["CHARACTER#1"])
+	}
+	// char2: +45
+	if bal["CHARACTER#2"] != (Currency{GP: 45}) {
+		t.Fatalf("char2 = %+v, want 45gp", bal["CHARACTER#2"])
+	}
+}
+
+// A split too small to divide into whole coins yields nil allocations (via
+// BuildLedgerEntry→EvenSplit). Balances must NOT credit its Coins to POOL — the
+// money was only ever redistributed, so an indivisible split is a no-op, not a
+// 2gp injection.
+func TestBalances_IndivisibleSplitDoesNotInflatePool(t *testing.T) {
+	split := BuildLedgerEntry(LedgerInput{Kind: LedgerSplit, Among: []string{"CHARACTER#1", "CHARACTER#2", "CHARACTER#3"}, Coins: Currency{GP: 2}}, "L", time.Now().UTC())
+	if len(split.Allocations) != 0 {
+		t.Fatalf("expected nil allocations for an indivisible split, got %+v", split.Allocations)
+	}
+	entries := []LedgerEntry{
+		{ID: "r", Kind: LedgerRelease, Coins: Currency{GP: 10}}, // POOL = 10
+		split, // indivisible → no-op
+	}
+	bal := Balances(entries)
+	if bal[OwnerPool] != (Currency{GP: 10}) {
+		t.Fatalf("POOL = %+v, want 10gp (indivisible split must not inflate it)", bal[OwnerPool])
+	}
+}
+
+func TestLedgerInputValidate(t *testing.T) {
+	ok := []LedgerInput{
+		{Kind: LedgerAssign, To: "CHARACTER#1", Coins: Currency{GP: 10}},
+		{Kind: LedgerSplit, Among: []string{"CHARACTER#1", "CHARACTER#2"}, Coins: Currency{GP: 10}},
+		{Kind: LedgerAdjust, Owner: OwnerPool, Coins: Currency{GP: 10}},
+		{Kind: LedgerAdjust, Owner: "CHARACTER#1", Coins: Currency{GP: -5}}, // adjust allows negative
+	}
+	for i, in := range ok {
+		if err := in.Validate(); err != nil {
+			t.Fatalf("ok[%d] %+v rejected: %v", i, in, err)
+		}
+	}
+
+	bad := []LedgerInput{
+		{Kind: LedgerAssign, To: OwnerPool, Coins: Currency{GP: 10}},             // assign to POOL
+		{Kind: LedgerAssign, To: "CHARACTER#1"},                                  // all-zero coins
+		{Kind: LedgerAssign, To: "CHARACTER#1", Coins: Currency{GP: -1}},         // negative on assign
+		{Kind: LedgerSplit, Coins: Currency{GP: 10}},                             // empty among
+		{Kind: LedgerSplit, Among: []string{OwnerPool}, Coins: Currency{GP: 10}}, // POOL in among
+		{Kind: LedgerSplit, Among: []string{"CHARACTER#1"}},                      // all-zero coins
+		{Kind: LedgerAdjust, Owner: "GUILD#1", Coins: Currency{GP: 10}},          // bad owner
+		{Kind: LedgerAdjust, Owner: OwnerPool},                                   // all-zero coins
+		{Kind: "release", Coins: Currency{GP: 10}},                               // release not allowed here
+		{Kind: "nonsense", Coins: Currency{GP: 10}},                              // unknown kind
+	}
+	for i, in := range bad {
+		if err := in.Validate(); err == nil {
+			t.Fatalf("bad[%d] %+v: expected error", i, in)
+		}
+	}
+}
+
+func TestBuildLedgerEntry(t *testing.T) {
+	now := time.Now().UTC()
+
+	assign := BuildLedgerEntry(LedgerInput{Kind: LedgerAssign, To: "CHARACTER#1", Coins: Currency{GP: 10}}, "L1", now)
+	if assign.ID != "L1" || assign.Kind != LedgerAssign || assign.Coins != (Currency{GP: 10}) || !assign.At.Equal(now) {
+		t.Fatalf("assign scalar fields wrong: %+v", assign)
+	}
+	want := []Allocation{{Owner: OwnerPool, Coins: Currency{GP: -10}}, {Owner: "CHARACTER#1", Coins: Currency{GP: 10}}}
+	if len(assign.Allocations) != 2 || assign.Allocations[0] != want[0] || assign.Allocations[1] != want[1] {
+		t.Fatalf("assign allocations = %+v, want %+v", assign.Allocations, want)
+	}
+	if netOf(assign.Allocations) != (Currency{}) {
+		t.Fatalf("assign not net-zero: %+v", netOf(assign.Allocations))
+	}
+
+	// split dedups among before building.
+	split := BuildLedgerEntry(LedgerInput{Kind: LedgerSplit, Among: []string{"CHARACTER#1", "CHARACTER#1", "CHARACTER#2"}, Coins: Currency{GP: 10}}, "L2", now)
+	if len(split.Allocations) != 3 { // 1 pool debit + 2 unique chars
+		t.Fatalf("split did not dedup: %+v", split.Allocations)
+	}
+	if netOf(split.Allocations) != (Currency{}) {
+		t.Fatalf("split not net-zero: %+v", netOf(split.Allocations))
+	}
+
+	adjust := BuildLedgerEntry(LedgerInput{Kind: LedgerAdjust, Owner: "CHARACTER#1", Coins: Currency{GP: -5}}, "L3", now)
+	if len(adjust.Allocations) != 1 || adjust.Allocations[0] != (Allocation{Owner: "CHARACTER#1", Coins: Currency{GP: -5}}) {
+		t.Fatalf("adjust allocation wrong: %+v", adjust.Allocations)
+	}
+}
+
 // ContentRef must round-trip a derived (composed) ref through the strict decoder,
 // proving the shape is compatible with encounter-builder-api's released treasure.
 func TestContentRef_DerivedRoundTrip(t *testing.T) {

@@ -65,6 +65,7 @@ func partyRoutes(h *handler) http.Handler {
 	r.Route("/api/party/parties/{gameID}", func(r chi.Router) {
 		r.With(h.requireGM).Post("/releases", h.createRelease)
 		r.With(h.requireGM).Patch("/items/{itemID}", h.updateItem)
+		r.With(h.requireGM).Post("/ledger", h.createLedgerEntry)
 		r.With(h.requireMember).Get("/treasure", h.getTreasure)
 	})
 	return r

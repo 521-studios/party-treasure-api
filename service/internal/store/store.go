@@ -221,3 +221,23 @@ func (s *Store) FindReleaseByClientULID(ctx context.Context, gameID, clientULID 
 	}
 	return e, true, nil
 }
+
+// GetLedgerEntry fetches a ledger entry by id (any kind), for idempotency checks
+// on client-supplied-id currency moves. found=false when absent.
+func (s *Store) GetLedgerEntry(ctx context.Context, gameID, id string) (model.LedgerEntry, bool, error) {
+	out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName: aws.String(s.table),
+		Key:       key(gameID, ledgerSK(id)),
+	})
+	if err != nil {
+		return model.LedgerEntry{}, false, err
+	}
+	if out.Item == nil {
+		return model.LedgerEntry{}, false, nil
+	}
+	e, err := decodePayload[model.LedgerEntry](out.Item)
+	if err != nil {
+		return model.LedgerEntry{}, false, err
+	}
+	return e, true, nil
+}
