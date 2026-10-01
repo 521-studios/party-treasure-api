@@ -49,6 +49,8 @@ func NewRouter(cfg Config) *chi.Mux {
 			r.With(h.requireGM).Post("/releases", h.createRelease)
 			// Item lifecycle mutations (assign/for_sale/status/identify) are GM-only.
 			r.With(h.requireGM).Patch("/items/{itemID}", h.updateItem)
+			// Currency moves (assign/split/adjust) into the ledger are GM-only.
+			r.With(h.requireGM).Post("/ledger", h.createLedgerEntry)
 			// Viewing the party's treasure is open to any campaign member; a
 			// non-GM sees masked-unidentified items with their identity hidden.
 			r.With(h.requireMember).Get("/treasure", h.getTreasure)
