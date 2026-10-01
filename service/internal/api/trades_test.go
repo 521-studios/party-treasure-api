@@ -1,0 +1,284 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/521studios/party-treasure-api/internal/model"
+)
+
+const tradesPath = "/api/party/parties/g1/trades"
+
+// releaseOne releases one pool-owned item plus coins and returns the item's id.
+func releaseOne(t *testing.T, router http.Handler, clientULID, coinsJSON string) string {
+	t.Helper()
+	body := `{"client_ulid":"` + clientULID + `","coins":` + coinsJSON +
+		`,"items":[{"ref":{"game_id":"g"},"name":"Sword","qty":1}]}`
+	rec := do(t, router, http.MethodPost, relPath, body)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("release = %d; body=%s", rec.Code, rec.Body)
+	}
+	var res releaseResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decode release: %v", err)
+	}
+	return res.Items[0].ID
+}
+
+func postTrade(t *testing.T, router http.Handler, body string) (*httptest.ResponseRecorder, model.Trade) {
+	t.Helper()
+	rec := do(t, router, http.MethodPost, tradesPath, body)
+	var tr model.Trade
+	if rec.Code == http.StatusOK || rec.Code == http.StatusCreated {
+		if err := json.Unmarshal(rec.Body.Bytes(), &tr); err != nil {
+			t.Fatalf("decode trade: %v", err)
+		}
+	}
+	return rec, tr
+}
+
+func TestTrade_OfferHappy(t *testing.T) {
+	h, _ := newHandler(t, true, 0)
+	router := partyRoutes(h)
+	itemID := releaseOne(t, router, "R1", `{"gp":100}`)
+
+	rec, tr := postTrade(t, router,
+		`{"from":"POOL","to":"CHARACTER#1","item_ids":["`+itemID+`"],"coins":{"gp":50}}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("offer = %d, want 201; body=%s", rec.Code, rec.Body)
+	}
+	if tr.ID == "" || tr.Status != model.TradeOffered {
+		t.Fatalf("trade scalar fields wrong: %+v", tr)
+	}
+	if tr.ResolvedAt != nil {
+		t.Fatalf("fresh offer should have no resolved_at: %+v", tr.ResolvedAt)
+	}
+}
+
+func TestTrade_OfferByNonGMMemberAllowed(t *testing.T) {
+	mem := newMem()
+	gm := newHandlerMem(t, true, 0, mem)
+	player := newHandlerMem(t, false, 0, mem) // member, not GM
+
+	itemID := releaseOne(t, partyRoutes(gm), "R1", `{"gp":0}`)
+	rec, _ := postTrade(t, partyRoutes(player),
+		`{"from":"POOL","to":"CHARACTER#1","item_ids":["`+itemID+`"]}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("non-GM member offer = %d, want 201 (player-initiated); body=%s", rec.Code, rec.Body)
+	}
+}
+
+func TestTrade_OfferUnownedItemRejected(t *testing.T) {
+	h, _ := newHandler(t, true, 0)
+	router := partyRoutes(h)
+	itemID := releaseOne(t, router, "R1", `{"gp":0}`) // item is POOL-owned
+
+	// Claim it's owned by CHARACTER#1 → not owned by from → 400.
+	rec, _ := postTrade(t, router,
+		`{"from":"CHARACTER#1","to":"CHARACTER#2","item_ids":["`+itemID+`"]}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unowned item offer = %d, want 400; body=%s", rec.Code, rec.Body)
+	}
+
+	// A missing item → 404.
+	rec2, _ := postTrade(t, router, `{"from":"POOL","to":"CHARACTER#1","item_ids":["NOPE"]}`)
+	if rec2.Code != http.StatusNotFound {
+		t.Fatalf("missing item offer = %d, want 404; body=%s", rec2.Code, rec2.Body)
+	}
+}
+
+func TestTrade_OfferCoinsExceedingBalanceRejected(t *testing.T) {
+	h, _ := newHandler(t, true, 0)
+	router := partyRoutes(h)
+	releaseOne(t, router, "R1", `{"gp":100}`) // POOL has 100gp
+
+	rec, _ := postTrade(t, router, `{"from":"POOL","to":"CHARACTER#1","coins":{"gp":200}}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("over-balance offer = %d, want 400; body=%s", rec.Code, rec.Body)
+	}
+}
+
+func TestTrade_OfferIdempotentReplay(t *testing.T) {
+	h, _ := newHandler(t, true, 0)
+	router := partyRoutes(h)
+	itemID := releaseOne(t, router, "R1", `{"gp":0}`)
+	body := `{"from":"POOL","to":"CHARACTER#1","item_ids":["` + itemID + `"],"client_ulid":"CU1"}`
+
+	rec1, tr1 := postTrade(t, router, body)
+	if rec1.Code != http.StatusCreated || tr1.ID != "CU1" {
+		t.Fatalf("first offer = %d id=%q, want 201 id=CU1; body=%s", rec1.Code, tr1.ID, rec1.Body)
+	}
+	rec2, tr2 := postTrade(t, router, body)
+	if rec2.Code != http.StatusOK || tr2.ID != "CU1" {
+		t.Fatalf("replay = %d id=%q, want 200 id=CU1; body=%s", rec2.Code, tr2.ID, rec2.Body)
+	}
+
+	trades, err := h.cfg.Store.ListTrades(context.Background(), "g1")
+	if err != nil {
+		t.Fatalf("ListTrades: %v", err)
+	}
+	if len(trades) != 1 {
+		t.Fatalf("replay duplicated the trade: %d, want 1", len(trades))
+	}
+}
+
+func TestTrade_AcceptHappy(t *testing.T) {
+	h, _ := newHandler(t, true, 0)
+	router := partyRoutes(h)
+	itemID := releaseOne(t, router, "R1", `{"gp":100}`)
+
+	_, tr := postTrade(t, router,
+		`{"from":"POOL","to":"CHARACTER#1","item_ids":["`+itemID+`"],"coins":{"gp":30}}`)
+
+	rec := do(t, router, http.MethodPost, tradesPath+"/"+tr.ID+"/accept", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("accept = %d, want 200; body=%s", rec.Code, rec.Body)
+	}
+	var accepted model.Trade
+	if err := json.Unmarshal(rec.Body.Bytes(), &accepted); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if accepted.Status != model.TradeAccepted || accepted.ResolvedAt == nil {
+		t.Fatalf("accepted trade wrong: %+v", accepted)
+	}
+
+	// Item reassigned From→To, with an "assigned" history event.
+	it, err := h.cfg.Store.GetItem(context.Background(), "g1", itemID)
+	if err != nil {
+		t.Fatalf("GetItem: %v", err)
+	}
+	if it.Owner != "CHARACTER#1" {
+		t.Fatalf("item owner = %q, want CHARACTER#1", it.Owner)
+	}
+	if last := it.History[len(it.History)-1]; last.Kind != "assigned" {
+		t.Fatalf("expected an assigned history event, got %q", last.Kind)
+	}
+
+	// Coins moved via a trade ledger entry; balances reflect it.
+	ledger, _ := h.cfg.Store.ListLedger(context.Background(), "g1")
+	var sawTrade bool
+	for _, e := range ledger {
+		if e.Kind == model.LedgerTrade {
+			sawTrade = true
+		}
+	}
+	if !sawTrade {
+		t.Fatalf("no %q ledger entry created for the coin leg", model.LedgerTrade)
+	}
+	bal := model.Balances(ledger)
+	if bal[model.OwnerPool] != (model.Currency{GP: 70}) {
+		t.Fatalf("POOL balance = %+v, want 70gp", bal[model.OwnerPool])
+	}
+	if bal["CHARACTER#1"] != (model.Currency{GP: 30}) {
+		t.Fatalf("char1 balance = %+v, want 30gp", bal["CHARACTER#1"])
+	}
+}
+
+func TestTrade_AcceptNonOfferedIs409(t *testing.T) {
+	h, _ := newHandler(t, true, 0)
+	router := partyRoutes(h)
+	itemID := releaseOne(t, router, "R1", `{"gp":0}`)
+	_, tr := postTrade(t, router, `{"from":"POOL","to":"CHARACTER#1","item_ids":["`+itemID+`"]}`)
+
+	if rec := do(t, router, http.MethodPost, tradesPath+"/"+tr.ID+"/accept", ""); rec.Code != http.StatusOK {
+		t.Fatalf("first accept = %d, want 200; body=%s", rec.Code, rec.Body)
+	}
+	// Second accept: already resolved → 409.
+	if rec := do(t, router, http.MethodPost, tradesPath+"/"+tr.ID+"/accept", ""); rec.Code != http.StatusConflict {
+		t.Fatalf("re-accept = %d, want 409; body=%s", rec.Code, rec.Body)
+	}
+	// Missing trade → 404.
+	if rec := do(t, router, http.MethodPost, tradesPath+"/NOPE/accept", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("accept missing = %d, want 404; body=%s", rec.Code, rec.Body)
+	}
+}
+
+func TestTrade_AcceptItemNoLongerOwnedByFromIs409(t *testing.T) {
+	h, _ := newHandler(t, true, 0)
+	router := partyRoutes(h)
+	itemID := releaseOne(t, router, "R1", `{"gp":0}`)
+	_, tr := postTrade(t, router, `{"from":"POOL","to":"CHARACTER#1","item_ids":["`+itemID+`"]}`)
+
+	// GM reassigns the item elsewhere, invalidating the offer.
+	if rec := do(t, router, http.MethodPatch, "/api/party/parties/g1/items/"+itemID,
+		`{"owner":"CHARACTER#9"}`); rec.Code != http.StatusOK {
+		t.Fatalf("patch reassign = %d; body=%s", rec.Code, rec.Body)
+	}
+
+	if rec := do(t, router, http.MethodPost, tradesPath+"/"+tr.ID+"/accept", ""); rec.Code != http.StatusConflict {
+		t.Fatalf("accept stale = %d, want 409; body=%s", rec.Code, rec.Body)
+	}
+}
+
+func TestTrade_DeclineAndCancel(t *testing.T) {
+	for _, op := range []struct {
+		action string
+		want   string
+	}{
+		{"decline", model.TradeDeclined},
+		{"cancel", model.TradeCancelled},
+	} {
+		t.Run(op.action, func(t *testing.T) {
+			h, _ := newHandler(t, true, 0)
+			router := partyRoutes(h)
+			itemID := releaseOne(t, router, "R1", `{"gp":0}`)
+			_, tr := postTrade(t, router, `{"from":"POOL","to":"CHARACTER#1","item_ids":["`+itemID+`"]}`)
+
+			rec := do(t, router, http.MethodPost, tradesPath+"/"+tr.ID+"/"+op.action, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s = %d, want 200; body=%s", op.action, rec.Code, rec.Body)
+			}
+			var resolved model.Trade
+			if err := json.Unmarshal(rec.Body.Bytes(), &resolved); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if resolved.Status != op.want || resolved.ResolvedAt == nil {
+				t.Fatalf("%s result wrong: %+v", op.action, resolved)
+			}
+			// Item was NOT transferred.
+			it, _ := h.cfg.Store.GetItem(context.Background(), "g1", itemID)
+			if it.Owner != model.OwnerPool {
+				t.Fatalf("%s moved the item: owner=%q", op.action, it.Owner)
+			}
+			// Already-resolved → 409.
+			if rec := do(t, router, http.MethodPost, tradesPath+"/"+tr.ID+"/"+op.action, ""); rec.Code != http.StatusConflict {
+				t.Fatalf("re-%s = %d, want 409; body=%s", op.action, rec.Code, rec.Body)
+			}
+		})
+	}
+}
+
+func TestTrade_NonMemberIs403(t *testing.T) {
+	h, _ := newHandler(t, false, http.StatusNotFound) // lets-roll: not a member
+	rec := do(t, partyRoutes(h), http.MethodPost, tradesPath,
+		`{"from":"POOL","to":"CHARACTER#1","coins":{"gp":1}}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("non-member offer = %d, want 403; body=%s", rec.Code, rec.Body)
+	}
+	if rec := do(t, partyRoutes(h), http.MethodGet, tradesPath, ""); rec.Code != http.StatusForbidden {
+		t.Fatalf("non-member list = %d, want 403; body=%s", rec.Code, rec.Body)
+	}
+}
+
+func TestTrade_ListReturnsTrades(t *testing.T) {
+	h, _ := newHandler(t, true, 0)
+	router := partyRoutes(h)
+	itemID := releaseOne(t, router, "R1", `{"gp":0}`)
+	postTrade(t, router, `{"from":"POOL","to":"CHARACTER#1","item_ids":["`+itemID+`"],"client_ulid":"T1"}`)
+	postTrade(t, router, `{"from":"POOL","to":"CHARACTER#2","item_ids":["`+itemID+`"],"client_ulid":"T2"}`)
+
+	rec := do(t, router, http.MethodGet, tradesPath, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list = %d, want 200; body=%s", rec.Code, rec.Body)
+	}
+	var trades []model.Trade
+	if err := json.Unmarshal(rec.Body.Bytes(), &trades); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(trades) != 2 {
+		t.Fatalf("list = %d trades, want 2", len(trades))
+	}
+}

@@ -43,12 +43,14 @@ func New(db DynamoAPI, table string) *Store {
 const (
 	itemSKPrefix   = "ITEM#"
 	ledgerSKPrefix = "LEDGER#"
+	tradeSKPrefix  = "TRADE#"
 	settingsSK     = "SETTINGS" // singleton per party; not a prefixed range
 )
 
 func partyPK(gameID string) string { return "PARTY#" + gameID }
 func itemSK(id string) string      { return itemSKPrefix + id }
 func ledgerSK(id string) string    { return ledgerSKPrefix + id }
+func tradeSK(id string) string     { return tradeSKPrefix + id }
 
 func key(gameID, sk string) map[string]types.AttributeValue {
 	return map[string]types.AttributeValue{
@@ -220,6 +222,51 @@ func (s *Store) FindReleaseByClientULID(ctx context.Context, gameID, clientULID 
 		return model.LedgerEntry{}, false, nil
 	}
 	return e, true, nil
+}
+
+// --- Trades ---
+
+// PutTrade creates or replaces one trade under a party.
+func (s *Store) PutTrade(ctx context.Context, gameID string, t model.Trade) error {
+	return s.putPayload(ctx, key(gameID, tradeSK(t.ID)), t)
+}
+
+// GetTrade returns one trade by id. found=false (nil error) when absent.
+func (s *Store) GetTrade(ctx context.Context, gameID, id string) (model.Trade, bool, error) {
+	out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName: aws.String(s.table),
+		Key:       key(gameID, tradeSK(id)),
+	})
+	if err != nil {
+		return model.Trade{}, false, err
+	}
+	if out.Item == nil {
+		return model.Trade{}, false, nil
+	}
+	t, err := decodePayload[model.Trade](out.Item)
+	if err != nil {
+		return model.Trade{}, false, err
+	}
+	return t, true, nil
+}
+
+// ListTrades returns a party's trades, sorted by id (ULID → creation order).
+// Non-nil so an empty party encodes as [] not null.
+func (s *Store) ListTrades(ctx context.Context, gameID string) ([]model.Trade, error) {
+	rows, err := s.queryPrefix(ctx, gameID, tradeSKPrefix)
+	if err != nil {
+		return nil, err
+	}
+	trades := make([]model.Trade, 0, len(rows))
+	for _, r := range rows {
+		t, err := decodePayload[model.Trade](r)
+		if err != nil {
+			return nil, err
+		}
+		trades = append(trades, t)
+	}
+	sort.Slice(trades, func(i, j int) bool { return trades[i].ID < trades[j].ID })
+	return trades, nil
 }
 
 // GetLedgerEntry fetches a ledger entry by id (any kind), for idempotency checks
