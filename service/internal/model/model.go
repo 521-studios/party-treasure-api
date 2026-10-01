@@ -224,58 +224,72 @@ type ItemUpdate struct {
 // Validate and the error is returned with no partial result. A no-op update
 // appends no history and returns the item unchanged (still valid).
 func ApplyItemUpdate(it Item, up ItemUpdate, now time.Time) (Item, error) {
+	before := it // original scalar fields, for net-change comparison below
+
 	// Copy History so appending below never mutates the caller's slice.
 	out := it
 	out.History = append([]ItemEvent(nil), it.History...)
 
-	var events []ItemEvent  // owner/status/for_sale/identified events, in order
-	updatedChanged := false // any of sale_percent/mask_label/identify_dc/masked/name
-
-	if up.Owner != nil && *up.Owner != out.Owner {
+	// Apply the provided fields verbatim, then validate.
+	if up.Owner != nil {
 		out.Owner = *up.Owner
-		events = append(events, ItemEvent{At: now, Kind: "assigned", Note: *up.Owner})
 	}
-	if up.Status != nil && *up.Status != out.Status {
+	if up.Status != nil {
 		out.Status = *up.Status
-		events = append(events, ItemEvent{At: now, Kind: "status:" + *up.Status})
 	}
-	if up.ForSale != nil && *up.ForSale != out.ForSale {
+	if up.ForSale != nil {
 		out.ForSale = *up.ForSale
+	}
+	if up.Identified != nil {
+		out.Identified = *up.Identified
+	}
+	if up.SalePercent != nil {
+		out.SalePercent = *up.SalePercent
+	}
+	if up.MaskLabel != nil {
+		out.MaskLabel = *up.MaskLabel
+	}
+	if up.IdentifyDC != nil {
+		out.IdentifyDC = *up.IdentifyDC
+	}
+	if up.Masked != nil {
+		out.Masked = *up.Masked
+	}
+	if up.Name != nil {
+		out.Name = *up.Name
+	}
+
+	// Validate normalizes empty sentinels (owner ""→POOL, status ""→held) and
+	// snaps pure_treasure sale_percent to 100, so history MUST be derived from the
+	// net change (normalized `out` vs `before`) — comparing the raw PATCH would log
+	// a spurious "assigned" for owner:"" or a malformed "status:" for status:"".
+	if err := out.Validate(); err != nil {
+		return Item{}, err
+	}
+
+	var events []ItemEvent // owner/status/for_sale/identified, in order
+	if out.Owner != before.Owner {
+		events = append(events, ItemEvent{At: now, Kind: "assigned", Note: out.Owner})
+	}
+	if out.Status != before.Status {
+		events = append(events, ItemEvent{At: now, Kind: "status:" + out.Status})
+	}
+	if out.ForSale != before.ForSale {
 		kind := "unlisted"
-		if *up.ForSale {
+		if out.ForSale {
 			kind = "listed"
 		}
 		events = append(events, ItemEvent{At: now, Kind: kind})
 	}
-	if up.Identified != nil && *up.Identified != out.Identified {
-		out.Identified = *up.Identified
+	if out.Identified != before.Identified {
 		kind := "unidentified"
-		if *up.Identified {
+		if out.Identified {
 			kind = "identified"
 		}
 		events = append(events, ItemEvent{At: now, Kind: kind})
 	}
-	if up.SalePercent != nil && *up.SalePercent != out.SalePercent {
-		out.SalePercent = *up.SalePercent
-		updatedChanged = true
-	}
-	if up.MaskLabel != nil && *up.MaskLabel != out.MaskLabel {
-		out.MaskLabel = *up.MaskLabel
-		updatedChanged = true
-	}
-	if up.IdentifyDC != nil && *up.IdentifyDC != out.IdentifyDC {
-		out.IdentifyDC = *up.IdentifyDC
-		updatedChanged = true
-	}
-	if up.Masked != nil && *up.Masked != out.Masked {
-		out.Masked = *up.Masked
-		updatedChanged = true
-	}
-	if up.Name != nil && *up.Name != out.Name {
-		out.Name = *up.Name
-		updatedChanged = true
-	}
-	if updatedChanged {
+	if out.SalePercent != before.SalePercent || out.MaskLabel != before.MaskLabel ||
+		out.IdentifyDC != before.IdentifyDC || out.Masked != before.Masked || out.Name != before.Name {
 		events = append(events, ItemEvent{At: now, Kind: "updated"})
 	}
 
@@ -289,9 +303,6 @@ func ApplyItemUpdate(it Item, up ItemUpdate, now time.Time) (Item, error) {
 		}
 	}
 
-	if err := out.Validate(); err != nil {
-		return Item{}, err
-	}
 	out.History = append(out.History, events...)
 	return out, nil
 }

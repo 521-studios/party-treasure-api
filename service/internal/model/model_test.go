@@ -72,6 +72,50 @@ func TestApplyItemUpdate_ForSaleAndIdentified(t *testing.T) {
 	}
 }
 
+func TestApplyItemUpdate_UnlistAndUnidentify(t *testing.T) {
+	it := heldItem()
+	it.ForSale = true
+	it.Identified = true
+	got, err := ApplyItemUpdate(it, ItemUpdate{ForSale: ptr(false), Identified: ptr(false)}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("ApplyItemUpdate: %v", err)
+	}
+	if got.ForSale || got.Identified {
+		t.Fatalf("fields not cleared: %+v", got)
+	}
+	want := []string{"released", "unlisted", "unidentified"}
+	if k := kinds(got.History); len(k) != 3 || k[1] != want[1] || k[2] != want[2] {
+		t.Fatalf("history = %v, want %v", k, want)
+	}
+}
+
+// Empty sentinels normalize (owner ""→POOL, status ""→held) in Validate, so they
+// must not log spurious/malformed history — history is derived from the net change.
+func TestApplyItemUpdate_EmptySentinelsNoSpuriousHistory(t *testing.T) {
+	// owner:"" / status:"" on an already-POOL/held item → no net change, no events.
+	got, err := ApplyItemUpdate(heldItem(), ItemUpdate{Owner: ptr(""), Status: ptr("")}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("ApplyItemUpdate: %v", err)
+	}
+	if k := kinds(got.History); len(k) != 1 || k[0] != "released" {
+		t.Fatalf("spurious history for empty sentinels: %v", k)
+	}
+	if got.Owner != OwnerPool || got.Status != StatusHeld {
+		t.Fatalf("normalization wrong: owner=%q status=%q", got.Owner, got.Status)
+	}
+	// owner:"" on a CHARACTER-held item un-assigns to POOL → a correct "assigned" POOL event.
+	assigned := heldItem()
+	assigned.Owner = "CHARACTER#3"
+	got2, err := ApplyItemUpdate(assigned, ItemUpdate{Owner: ptr("")}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("ApplyItemUpdate: %v", err)
+	}
+	last := got2.History[len(got2.History)-1]
+	if got2.Owner != OwnerPool || last.Kind != "assigned" || last.Note != OwnerPool {
+		t.Fatalf("un-assign to pool wrong: owner=%q event=%+v", got2.Owner, last)
+	}
+}
+
 func TestApplyItemUpdate_PureTreasureKeeps100(t *testing.T) {
 	it := heldItem()
 	it.SaleClass = SalePureTreasure
