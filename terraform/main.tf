@@ -154,3 +154,13 @@ resource "aws_lambda_permission" "encounter_invoke_url" {
   principal              = local.encounter_role_arn
   function_url_auth_type = "AWS_IAM"
 }
+
+# Invoking a Function URL needs BOTH InvokeFunctionUrl AND InvokeFunction (the
+# same pair the CloudFront→Function-URL grants use). The matching encounter-side
+# identity grant is in encounter-builder-api's party_treasure_invoke policy.
+resource "aws_lambda_permission" "encounter_invoke" {
+  statement_id  = "AllowEncounterBuilderInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.api.function_name
+  principal     = local.encounter_role_arn
+}
