@@ -155,7 +155,7 @@ func TestStore_PartyRoundTripAndNotFound(t *testing.T) {
 	}
 }
 
-func TestStore_LedgerAndFindRelease(t *testing.T) {
+func TestStore_LedgerAndGetEntry(t *testing.T) {
 	st := New(newFake(), "t")
 	ctx := context.Background()
 
@@ -164,25 +164,25 @@ func TestStore_LedgerAndFindRelease(t *testing.T) {
 	if err := st.PutLedger(ctx, "g1", rel); err != nil {
 		t.Fatalf("PutLedger: %v", err)
 	}
-	// A non-release entry must NOT be found by the release lookup.
 	adj := model.LedgerEntry{ID: "ADJ1", Kind: model.LedgerAdjust, At: time.Now().UTC()}
 	if err := st.PutLedger(ctx, "g1", adj); err != nil {
 		t.Fatalf("PutLedger: %v", err)
 	}
 
-	got, found, err := st.FindReleaseByClientULID(ctx, "g1", "CLIENTULID1")
+	// GetLedgerEntry returns an entry of ANY kind by id — the create-paths rely on
+	// this to detect cross-kind id collisions (release vs currency move), 5l2p.
+	got, found, err := st.GetLedgerEntry(ctx, "g1", "CLIENTULID1")
 	if err != nil || !found {
-		t.Fatalf("FindReleaseByClientULID = (%+v, %v, %v), want found", got, found, err)
+		t.Fatalf("GetLedgerEntry(release) = (%+v, %v, %v), want found", got, found, err)
 	}
-	if len(got.ItemIDs) != 1 || got.ItemIDs[0] != "ITEMA" {
-		t.Fatalf("found release lost ItemIDs: %+v", got)
+	if got.Kind != model.LedgerRelease || len(got.ItemIDs) != 1 || got.ItemIDs[0] != "ITEMA" {
+		t.Fatalf("found release wrong: %+v", got)
 	}
-
-	if _, found, _ := st.FindReleaseByClientULID(ctx, "g1", "ADJ1"); found {
-		t.Fatal("FindReleaseByClientULID matched a non-release entry")
+	if got, found, _ := st.GetLedgerEntry(ctx, "g1", "ADJ1"); !found || got.Kind != model.LedgerAdjust {
+		t.Fatalf("GetLedgerEntry(adjust) = (%+v, found=%v), want found adjust", got, found)
 	}
-	if _, found, _ := st.FindReleaseByClientULID(ctx, "g1", "nope"); found {
-		t.Fatal("FindReleaseByClientULID matched a missing id")
+	if _, found, _ := st.GetLedgerEntry(ctx, "g1", "nope"); found {
+		t.Fatal("GetLedgerEntry matched a missing id")
 	}
 
 	list, err := st.ListLedger(ctx, "g1")
