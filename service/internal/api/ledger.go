@@ -33,6 +33,13 @@ func (h *handler) createLedgerEntry(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, errBody("could not check for a prior entry"))
 			return
 		} else if found {
+			// A release owns the same LEDGER# namespace and its id IS its client_ulid;
+			// a move whose client_ulid hits a release must NOT replay-and-drop (it would
+			// silently discard this move) — reject the cross-kind collision. (5l2p)
+			if prior.Kind == model.LedgerRelease {
+				writeJSON(w, http.StatusConflict, errBody("client_ulid collides with an existing release entry"))
+				return
+			}
 			writeJSON(w, http.StatusOK, prior)
 			return
 		}

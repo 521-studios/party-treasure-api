@@ -213,13 +213,21 @@ func (h *handler) createRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Idempotent replay: a prior release with this client_ulid wins.
-	prior, found, err := h.cfg.Store.FindReleaseByClientULID(r.Context(), gameID, in.ClientULID)
+	// Idempotency + collision guard: look up ANY ledger entry at this id (a
+	// release's id IS its client_ulid, sharing the LEDGER# namespace with currency
+	// moves). A same-id release replays (200); a same-id NON-release entry is a
+	// collision — a bare create here would OVERWRITE that append-only move row and
+	// corrupt the balance, so reject it (409) instead. (5l2p)
+	prior, found, err := h.cfg.Store.GetLedgerEntry(r.Context(), gameID, in.ClientULID)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, errBody("could not check for a prior release"))
 		return
 	}
 	if found {
+		if prior.Kind != model.LedgerRelease {
+			writeJSON(w, http.StatusConflict, errBody("client_ulid collides with an existing non-release ledger entry"))
+			return
+		}
 		items, err := h.resolveItems(r.Context(), gameID, prior.ItemIDs)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, errBody("could not load the prior release"))

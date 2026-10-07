@@ -200,30 +200,6 @@ func (s *Store) ListLedger(ctx context.Context, gameID string) ([]model.LedgerEn
 	return entries, nil
 }
 
-// FindReleaseByClientULID looks up a prior release by its idempotency key. A
-// release entry's id IS the client-supplied ULID, so this is a direct key read.
-// Returns found=false (nil error) when there's no such release.
-func (s *Store) FindReleaseByClientULID(ctx context.Context, gameID, clientULID string) (model.LedgerEntry, bool, error) {
-	out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: aws.String(s.table),
-		Key:       key(gameID, ledgerSK(clientULID)),
-	})
-	if err != nil {
-		return model.LedgerEntry{}, false, err
-	}
-	if out.Item == nil {
-		return model.LedgerEntry{}, false, nil
-	}
-	e, err := decodePayload[model.LedgerEntry](out.Item)
-	if err != nil {
-		return model.LedgerEntry{}, false, err
-	}
-	if e.Kind != model.LedgerRelease {
-		return model.LedgerEntry{}, false, nil
-	}
-	return e, true, nil
-}
-
 // --- Trades ---
 
 // PutTrade creates or replaces one trade under a party.
