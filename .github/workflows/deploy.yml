@@ -2,7 +2,7 @@ name: Deploy
 
 # Guarded continuous delivery: staging auto-applies on merge to main;
 # production is manual dispatch. Both refuse to apply a plan that
-# deletes/replaces a resource (e.g. the DynamoDB encounters table) unless
+# deletes/replaces a resource (e.g. the DynamoDB party table) unless
 # dispatched with confirm_destroy=true.
 on:
   push:
