@@ -55,10 +55,10 @@ Issues in files NOT in the diff are out of scope.
 - Code that LOOKS like a bug but is actually correct
 - Pedantic nitpicks a senior engineer would skip
 - Issues a linter / type-checker / formatter would catch deterministically (do NOT run them yourself — the loop runs them once at pre-check time)
-- General quality concerns (test coverage, vague security) unless CLAUDE.md mandates them — those are pr-test-analyzer's or security-reviewer's domain
+- General quality concerns (test coverage, vague security) unless CLAUDE.md mandates them — those are test-coverage-reviewer's and pr-test-analyzer's domain
 - Issues silenced with a comment (`// lint-ignore: X`) where the rationale is sound
 - "Violates the spirit of CLAUDE.md" findings without a quotable rule
-- Defects a specialist reviewer owns: races, goroutines and locks (concurrency-reviewer), unclosed bodies, files and unbounded caches (resource-leak-reviewer), error handling (error-handling-reviewer). Leave those to them
+- Defects a specialist reviewer owns: races, goroutines and locks (concurrency-reviewer), unclosed bodies, files and unbounded caches (resource-leak-reviewer), error handling (error-handling-reviewer)
 
 **When flagging, suggest:**
 
