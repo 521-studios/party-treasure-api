@@ -66,6 +66,10 @@ func NewRouter(cfg Config) *chi.Mux {
 			// Viewing the party's treasure is open to any campaign member; a
 			// non-GM sees masked-unidentified items with their identity hidden.
 			r.With(h.requireMember).Get("/treasure", h.getTreasure)
+			// Party settings: any member reads them (they shape what players see);
+			// only the GM changes them.
+			r.With(h.requireMember).Get("/settings", h.getSettings)
+			r.With(h.requireGM).Patch("/settings", h.updateSettings)
 
 			// Trades are player-initiated (the only non-GM write surface), so they
 			// are gated with requireMember, NOT requireGM.

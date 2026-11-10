@@ -298,14 +298,11 @@ func (h *handler) replayRelease(w http.ResponseWriter, r *http.Request, gameID, 
 }
 
 // defaultSalePercent resolves the party's default sale percent for newly-released
-// items, falling back to the PF2e half-price default when no settings exist.
+// items (the PF2e half-price default when no settings are saved).
 func (h *handler) defaultSalePercent(w http.ResponseWriter, r *http.Request, gameID string) (int, bool) {
-	party, err := h.cfg.Store.GetParty(r.Context(), gameID)
-	if errors.Is(err, store.ErrNotFound) {
-		return model.DefaultSalePercentFallback, true
-	}
+	party, err := h.partySettings(r.Context(), gameID)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, errBody("could not load party settings"))
+		internalError(w, r, "could not load party settings", err)
 		return 0, false
 	}
 	return party.DefaultSalePercent, true

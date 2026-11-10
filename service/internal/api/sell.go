@@ -35,9 +35,14 @@ func (h *handler) sellItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	party, err := h.partySettings(r.Context(), gameID)
+	if err != nil {
+		internalError(w, r, "could not load party settings", err)
+		return
+	}
 	now := time.Now().UTC()
 	item, entry, err := h.cfg.Store.SellItem(r.Context(), gameID, itemID, func(it model.Item) (model.Item, model.LedgerEntry, error) {
-		return model.ApplySale(it, in, now)
+		return model.ApplySale(it, in, now, party.SaleCredit(it.Owner))
 	})
 	switch {
 	case err == nil:
