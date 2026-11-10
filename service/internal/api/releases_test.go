@@ -31,8 +31,14 @@ func av(v types.AttributeValue) string            { return v.(*types.AttributeVa
 func ck(k map[string]types.AttributeValue) string { return av(k["pk"]) + "\x00" + av(k["sk"]) }
 
 func (m *memDynamo) PutItem(_ context.Context, in *dynamodb.PutItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
-	if aws.ToString(in.ConditionExpression) == "attribute_not_exists(pk)" {
-		if _, exists := m.items[ck(in.Item)]; exists {
+	cur, exists := m.items[ck(in.Item)]
+	switch aws.ToString(in.ConditionExpression) {
+	case "attribute_not_exists(pk)":
+		if exists {
+			return nil, &types.ConditionalCheckFailedException{}
+		}
+	case "payload = :old":
+		if !exists || av(cur["payload"]) != av(in.ExpressionAttributeValues[":old"]) {
 			return nil, &types.ConditionalCheckFailedException{}
 		}
 	}

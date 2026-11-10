@@ -154,6 +154,44 @@ func (s *Store) PutItem(ctx context.Context, gameID string, it model.Item) error
 	return s.putPayload(ctx, key(gameID, itemSK(it.ID)), it)
 }
 
+// UpdateItem reads an item, passes it to apply, and writes apply's result only
+// if the item is still the one read. A concurrent trade accept, sale or other
+// edit in between fails with ErrConflict, so a stale edit can't put back an old
+// owner or status. ErrNotFound when the item is missing; an error from apply is
+// returned unchanged, with nothing written.
+func (s *Store) UpdateItem(ctx context.Context, gameID, itemID string, apply func(model.Item) (model.Item, error)) (model.Item, error) {
+	k := key(gameID, itemSK(itemID))
+	out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(s.table), Key: k})
+	if err != nil {
+		return model.Item{}, err
+	}
+	if out.Item == nil {
+		return model.Item{}, ErrNotFound
+	}
+	it, err := decodePayload[model.Item](out.Item)
+	if err != nil {
+		return model.Item{}, err
+	}
+	updated, err := apply(it)
+	if err != nil {
+		return model.Item{}, err
+	}
+	av, err := withPayload(key(gameID, itemSK(itemID)), updated)
+	if err != nil {
+		return model.Item{}, err
+	}
+	_, err = s.db.PutItem(ctx, &dynamodb.PutItemInput{
+		TableName:                 aws.String(s.table),
+		Item:                      av,
+		ConditionExpression:       aws.String("payload = :old"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":old": out.Item["payload"]},
+	})
+	if err != nil {
+		return model.Item{}, conflictOr(err)
+	}
+	return updated, nil
+}
+
 // SellItem reads an item, passes it to apply, and writes apply's item together
 // with its new ledger entry in one DynamoDB transaction. The item put is
 // conditioned on the payload still being the one read, and the ledger put on the
