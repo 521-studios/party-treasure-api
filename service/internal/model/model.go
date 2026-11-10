@@ -541,6 +541,10 @@ type Trade struct {
 	ResolvedAt *time.Time `json:"resolved_at,omitempty"`
 }
 
+// MaxTradeItems keeps an accepted trade (its items + the trade + one ledger
+// entry) inside one DynamoDB transaction, which holds at most 100 actions.
+const MaxTradeItems = 98
+
 // TradeInput is the POST /trades body: who's moving what to whom.
 type TradeInput struct {
 	From    string   `json:"from"`
@@ -576,6 +580,9 @@ func (in *TradeInput) Validate() error {
 		}
 	}
 	in.ItemIDs = dedup(in.ItemIDs)
+	if len(in.ItemIDs) > MaxTradeItems {
+		return fmt.Errorf("a trade moves at most %d items", MaxTradeItems)
+	}
 	if len(in.ItemIDs) == 0 && IsZeroCurrency(in.Coins) {
 		return fmt.Errorf("a trade must move at least one item or some coins")
 	}
