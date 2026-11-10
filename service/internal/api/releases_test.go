@@ -31,8 +31,14 @@ func av(v types.AttributeValue) string            { return v.(*types.AttributeVa
 func ck(k map[string]types.AttributeValue) string { return av(k["pk"]) + "\x00" + av(k["sk"]) }
 
 func (m *memDynamo) PutItem(_ context.Context, in *dynamodb.PutItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
-	if aws.ToString(in.ConditionExpression) == "attribute_not_exists(pk)" {
-		if _, exists := m.items[ck(in.Item)]; exists {
+	cur, exists := m.items[ck(in.Item)]
+	switch aws.ToString(in.ConditionExpression) {
+	case "attribute_not_exists(pk)":
+		if exists {
+			return nil, &types.ConditionalCheckFailedException{}
+		}
+	case "payload = :old":
+		if !exists || av(cur["payload"]) != av(in.ExpressionAttributeValues[":old"]) {
 			return nil, &types.ConditionalCheckFailedException{}
 		}
 	}
@@ -349,6 +355,10 @@ func TestHandlers_StoreErrorsAre500(t *testing.T) {
 	// Release: the idempotency check (GetItem) fails first → 500.
 	if rec := do(t, router, http.MethodPost, relPath, `{"client_ulid":"C1","items":[{"ref":{"game_id":"g"},"qty":1,"name":"x"}]}`); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("release under store error = %d, want 500", rec.Code)
+	}
+	// Item PATCH: loading the item (GetItem) fails → 500, not a 404 or 409.
+	if rec := do(t, router, http.MethodPatch, "/api/party/parties/g1/items/I1", `{"name":"x"}`); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("item PATCH under store error = %d, want 500", rec.Code)
 	}
 	// Treasure: the item list (Query) fails → 500.
 	if rec := do(t, router, http.MethodGet, treasurePath, ""); rec.Code != http.StatusInternalServerError {

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/521studios/party-treasure-api/internal/model"
 	"github.com/521studios/party-treasure-api/internal/store"
@@ -425,9 +426,10 @@ func TestTrade_ItemEditedDuringAcceptIs409(t *testing.T) {
 	gm, race, _, id, itemID := raceTrade(t)
 	st := gm.cfg.Store
 	race.before = func() { // a GM edit to the traded item lands between read and write
-		it, _ := st.GetItem(context.Background(), "g1", itemID)
-		it.Name = "renamed meanwhile"
-		_ = st.PutItem(context.Background(), "g1", it) // unconditional, so the race hook stays armed
+		_, _ = st.UpdateItem(context.Background(), "g1", itemID, func(it model.Item) (model.Item, error) {
+			it.Name = "renamed meanwhile"
+			return it, nil
+		})
 	}
 	rec := do(t, partyRoutes(gm), http.MethodPost, tradesPath+"/"+id+"/accept", "")
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed while resolving") {
@@ -467,5 +469,41 @@ func TestTrade_AcceptItemReadFailureIs500(t *testing.T) {
 	// A store blip must not read as "stale offer" (409), or a client could abandon a valid trade.
 	if rec := do(t, router, http.MethodPost, tradesPath+"/"+tr.ID+"/accept", ""); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("accept with a failing item read = %d, want 500; body=%s", rec.Code, rec.Body)
+	}
+}
+
+func TestItemPatch_StaleEditCantUndoATrade(t *testing.T) {
+	gm, race, other, id, itemID := raceTrade(t)
+	race.before = func() { // the trade is accepted between the PATCH's read and write
+		if rec := do(t, other, http.MethodPost, tradesPath+"/"+id+"/accept", ""); rec.Code != http.StatusOK {
+			t.Errorf("accept = %d; body=%s", rec.Code, rec.Body)
+		}
+	}
+	rec := do(t, partyRoutes(gm), http.MethodPatch, "/api/party/parties/g1/items/"+itemID, `{"name":"Renamed"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("stale PATCH = %d, want 409; body=%s", rec.Code, rec.Body)
+	}
+	if it, _ := gm.cfg.Store.GetItem(context.Background(), "g1", itemID); it.Owner != "CHARACTER#1" || it.Name == "Renamed" {
+		t.Fatalf("item = %q owned by %q; want the trade's transfer kept and the stale edit dropped", it.Name, it.Owner)
+	}
+}
+
+func TestItemPatch_StaleEditCantUnsell(t *testing.T) {
+	gm, race, st := newRaceHandler(t)
+	id := seedItem(t, gm)
+	race.before = func() { // the item is sold between the PATCH's read and write
+		_, _, err := st.SellItem(context.Background(), "g1", id, func(it model.Item) (model.Item, model.LedgerEntry, error) {
+			return model.ApplySale(it, model.SellInput{ClientULID: "SALE1", Coins: model.Currency{GP: 6}}, time.Now().UTC())
+		})
+		if err != nil {
+			t.Errorf("parallel sale: %v", err)
+		}
+	}
+	rec := do(t, partyRoutes(gm), http.MethodPatch, "/api/party/parties/g1/items/"+id, `{"for_sale":true}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("stale PATCH = %d, want 409; body=%s", rec.Code, rec.Body)
+	}
+	if it, _ := st.GetItem(context.Background(), "g1", id); it.Status != model.StatusSold {
+		t.Fatalf("item status = %q, want sold (the stale edit must not un-sell it)", it.Status)
 	}
 }

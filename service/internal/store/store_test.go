@@ -108,13 +108,13 @@ func TestStore_ItemRoundTripAndListScoped(t *testing.T) {
 	st := New(newFake(), "t")
 	ctx := context.Background()
 
-	if err := st.PutItem(ctx, "g1", sampleItem("ITEMA")); err != nil {
+	if err := seedItem(st, ctx, "g1", sampleItem("ITEMA")); err != nil {
 		t.Fatalf("PutItem: %v", err)
 	}
-	if err := st.PutItem(ctx, "g1", sampleItem("ITEMB")); err != nil {
+	if err := seedItem(st, ctx, "g1", sampleItem("ITEMB")); err != nil {
 		t.Fatalf("PutItem: %v", err)
 	}
-	if err := st.PutItem(ctx, "g2", sampleItem("ITEMC")); err != nil { // other party
+	if err := seedItem(st, ctx, "g2", sampleItem("ITEMC")); err != nil { // other party
 		t.Fatalf("PutItem: %v", err)
 	}
 
@@ -138,7 +138,7 @@ func TestStore_GetItemFoundAndNotFound(t *testing.T) {
 	if _, err := st.GetItem(ctx, "g1", "ITEMA"); err != ErrNotFound {
 		t.Fatalf("GetItem unset = %v, want ErrNotFound", err)
 	}
-	if err := st.PutItem(ctx, "g1", sampleItem("ITEMA")); err != nil {
+	if err := seedItem(st, ctx, "g1", sampleItem("ITEMA")); err != nil {
 		t.Fatalf("PutItem: %v", err)
 	}
 	got, err := st.GetItem(ctx, "g1", "ITEMA")
@@ -273,7 +273,7 @@ func TestStore_TradeRoundTripAndIsolation(t *testing.T) {
 	}
 
 	// TRADE# must be isolated from ITEM#/LEDGER#: a trade must not surface in those.
-	if err := st.PutItem(ctx, "g1", sampleItem("ITEMA")); err != nil {
+	if err := seedItem(st, ctx, "g1", sampleItem("ITEMA")); err != nil {
 		t.Fatalf("PutItem: %v", err)
 	}
 	if err := st.PutLedger(ctx, "g1", model.LedgerEntry{ID: "LED1", Kind: model.LedgerAdjust}); err != nil {
@@ -293,7 +293,7 @@ func TestStore_TradeRoundTripAndIsolation(t *testing.T) {
 func TestStore_SellItemConflictWritesNothing(t *testing.T) {
 	st := New(newFake(), "t")
 	ctx := context.Background()
-	if err := st.PutItem(ctx, "g1", sampleItem("ITEMA")); err != nil {
+	if err := seedItem(st, ctx, "g1", sampleItem("ITEMA")); err != nil {
 		t.Fatalf("PutItem: %v", err)
 	}
 	now := time.Now().UTC()
@@ -302,7 +302,7 @@ func TestStore_SellItemConflictWritesNothing(t *testing.T) {
 	_, _, err := st.SellItem(ctx, "g1", "ITEMA", func(it model.Item) (model.Item, model.LedgerEntry, error) {
 		edited := it
 		edited.Name = "renamed meanwhile"
-		if err := st.PutItem(ctx, "g1", edited); err != nil {
+		if err := seedItem(st, ctx, "g1", edited); err != nil {
 			t.Fatalf("PutItem: %v", err)
 		}
 		return model.ApplySale(it, model.SellInput{ClientULID: "SALE1", Coins: model.Currency{GP: 5}}, now)
@@ -341,7 +341,7 @@ func TestStore_LedgerIsAppendOnly(t *testing.T) {
 	}
 
 	// A sale whose ledger id is taken writes nothing, not even the item.
-	if err := st.PutItem(ctx, "g1", sampleItem("ITEMA")); err != nil {
+	if err := seedItem(st, ctx, "g1", sampleItem("ITEMA")); err != nil {
 		t.Fatalf("PutItem: %v", err)
 	}
 	_, _, err := st.SellItem(ctx, "g1", "ITEMA", func(it model.Item) (model.Item, model.LedgerEntry, error) {
@@ -367,4 +367,10 @@ func TestConflictOr_OnlyConflictsAreConflicts(t *testing.T) {
 	if !errors.Is(conflictOr(&types.ConditionalCheckFailedException{}), ErrConflict) {
 		t.Fatal("a failed put condition is not a conflict")
 	}
+}
+
+// seedItem writes an item directly, as a release would. Production code has no
+// unconditional item write (UpdateItem conditions on the payload read).
+func seedItem(s *Store, ctx context.Context, gameID string, it model.Item) error {
+	return s.putPayload(ctx, key(gameID, itemSK(it.ID)), it)
 }

@@ -21,24 +21,27 @@ func (h *handler) updateItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	it, err := h.cfg.Store.GetItem(r.Context(), gameID, itemID)
-	if errors.Is(err, store.ErrNotFound) {
+	var invalid error // ApplyItemUpdate's rejection: the request's fault, a 400
+	updated, err := h.cfg.Store.UpdateItem(r.Context(), gameID, itemID, func(it model.Item) (model.Item, error) {
+		out, err := model.ApplyItemUpdate(it, up, time.Now().UTC())
+		invalid = err
+		return out, err
+	})
+	switch {
+	case err == nil:
+	case invalid != nil:
+		writeJSON(w, http.StatusBadRequest, errBody(invalid.Error()))
+		return
+	case errors.Is(err, store.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, errBody("item not found"))
 		return
-	}
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, errBody("could not load the item"))
+	case errors.Is(err, store.ErrConflict):
+		// A trade, sale or other edit changed the item after we read it; saving
+		// now would undo that change.
+		writeJSON(w, http.StatusConflict, errBody("the item changed while saving it; reload and retry"))
 		return
-	}
-
-	updated, err := model.ApplyItemUpdate(it, up, time.Now().UTC())
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, errBody(err.Error()))
-		return
-	}
-
-	if err := h.cfg.Store.PutItem(r.Context(), gameID, updated); err != nil {
-		writeJSON(w, http.StatusInternalServerError, errBody("could not save the item"))
+	default:
+		internalError(w, r, "could not save the item", err)
 		return
 	}
 

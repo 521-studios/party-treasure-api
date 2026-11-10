@@ -195,9 +195,10 @@ func TestSell_ItemChangedMidSaleIs409(t *testing.T) {
 	gm, race, st := newRaceHandler(t)
 	id := seedItem(t, gm)
 	race.before = func() { // a GM edit lands between the read and the write
-		it, _ := st.GetItem(context.Background(), "g1", id)
-		it.Name = "renamed meanwhile"
-		_ = st.PutItem(context.Background(), "g1", it)
+		_, _ = st.UpdateItem(context.Background(), "g1", id, func(it model.Item) (model.Item, error) {
+			it.Name = "renamed meanwhile"
+			return it, nil
+		})
 	}
 	if rec := do(t, partyRoutes(gm), http.MethodPost, sellPath(id), `{"client_ulid":"SALE1","coins":{"gp":6}}`); rec.Code != http.StatusConflict {
 		t.Fatalf("sell over a concurrent edit = %d, want 409; body=%s", rec.Code, rec.Body)
