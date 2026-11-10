@@ -20,6 +20,9 @@ import (
 // ErrNotFound is returned when a requested item doesn't exist.
 var ErrNotFound = errors.New("not found")
 
+// ErrConflict is returned when a conditional write lost to a concurrent change.
+var ErrConflict = errors.New("conflict")
+
 // DynamoAPI is the subset of the DynamoDB client the store uses, so tests can
 // inject a fake.
 type DynamoAPI interface {
@@ -27,6 +30,7 @@ type DynamoAPI interface {
 	GetItem(context.Context, *dynamodb.GetItemInput, ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error)
 	Query(context.Context, *dynamodb.QueryInput, ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error)
 	DeleteItem(context.Context, *dynamodb.DeleteItemInput, ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error)
+	TransactWriteItems(context.Context, *dynamodb.TransactWriteItemsInput, ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error)
 }
 
 // Store is the party-treasure persistence layer.
@@ -59,13 +63,22 @@ func key(gameID, sk string) map[string]types.AttributeValue {
 	}
 }
 
-// putPayload marshals v to JSON and writes it as the item's payload attribute.
-func (s *Store) putPayload(ctx context.Context, k map[string]types.AttributeValue, v any) error {
+// withPayload marshals v to JSON and sets it as k's payload attribute.
+func withPayload(k map[string]types.AttributeValue, v any) (map[string]types.AttributeValue, error) {
 	payload, err := json.Marshal(v)
 	if err != nil {
-		return fmt.Errorf("store: marshal payload: %w", err)
+		return nil, fmt.Errorf("store: marshal payload: %w", err)
 	}
 	k["payload"] = &types.AttributeValueMemberS{Value: string(payload)}
+	return k, nil
+}
+
+// putPayload marshals v to JSON and writes it as the item's payload attribute.
+func (s *Store) putPayload(ctx context.Context, k map[string]types.AttributeValue, v any) error {
+	k, err := withPayload(k, v)
+	if err != nil {
+		return err
+	}
 	_, err = s.db.PutItem(ctx, &dynamodb.PutItemInput{
 		TableName: aws.String(s.table),
 		Item:      k,
@@ -139,6 +152,65 @@ func (s *Store) PutParty(ctx context.Context, p model.Party) error {
 // PutItem creates or replaces one held item under a party.
 func (s *Store) PutItem(ctx context.Context, gameID string, it model.Item) error {
 	return s.putPayload(ctx, key(gameID, itemSK(it.ID)), it)
+}
+
+// SellItem reads an item, passes it to apply, and writes apply's item together
+// with its new ledger entry in one DynamoDB transaction. The item put is
+// conditioned on the payload still being the one read, and the ledger put on the
+// id being unused. So a concurrent edit, or a second sale under the same id,
+// fails with ErrConflict instead of crediting coins twice. An error from apply is
+// returned unchanged, with nothing written.
+func (s *Store) SellItem(ctx context.Context, gameID, itemID string,
+	apply func(model.Item) (model.Item, model.LedgerEntry, error)) (model.Item, model.LedgerEntry, error) {
+	out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName: aws.String(s.table),
+		Key:       key(gameID, itemSK(itemID)),
+	})
+	if err != nil {
+		return model.Item{}, model.LedgerEntry{}, err
+	}
+	if out.Item == nil {
+		return model.Item{}, model.LedgerEntry{}, ErrNotFound
+	}
+	it, err := decodePayload[model.Item](out.Item)
+	if err != nil {
+		return model.Item{}, model.LedgerEntry{}, err
+	}
+	sold, entry, err := apply(it)
+	if err != nil {
+		return model.Item{}, model.LedgerEntry{}, err
+	}
+	itemAV, err := withPayload(key(gameID, itemSK(itemID)), sold)
+	if err != nil {
+		return model.Item{}, model.LedgerEntry{}, err
+	}
+	ledgerAV, err := withPayload(key(gameID, ledgerSK(entry.ID)), entry)
+	if err != nil {
+		return model.Item{}, model.LedgerEntry{}, err
+	}
+	_, err = s.db.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+		TransactItems: []types.TransactWriteItem{
+			{Put: &types.Put{
+				TableName:                 aws.String(s.table),
+				Item:                      itemAV,
+				ConditionExpression:       aws.String("payload = :old"),
+				ExpressionAttributeValues: map[string]types.AttributeValue{":old": out.Item["payload"]},
+			}},
+			{Put: &types.Put{
+				TableName:           aws.String(s.table),
+				Item:                ledgerAV,
+				ConditionExpression: aws.String("attribute_not_exists(pk)"),
+			}},
+		},
+	})
+	var canceled *types.TransactionCanceledException
+	if errors.As(err, &canceled) {
+		return model.Item{}, model.LedgerEntry{}, ErrConflict
+	}
+	if err != nil {
+		return model.Item{}, model.LedgerEntry{}, err
+	}
+	return sold, entry, nil
 }
 
 // GetItem returns one held item by id, or ErrNotFound when absent.

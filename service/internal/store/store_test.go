@@ -2,11 +2,13 @@ package store
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/521studios/party-treasure-api/internal/model"
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
@@ -50,6 +52,28 @@ func (f *fakeDynamo) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func
 		}
 	}
 	return &dynamodb.QueryOutput{Items: out}, nil
+}
+
+// TransactWriteItems applies the puts all-or-nothing, honouring the two
+// conditions the store uses: "payload = :old" and "attribute_not_exists(pk)".
+func (f *fakeDynamo) TransactWriteItems(_ context.Context, in *dynamodb.TransactWriteItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
+	for _, ti := range in.TransactItems {
+		cur, exists := f.items[compositeKey(ti.Put.Item)]
+		switch aws.ToString(ti.Put.ConditionExpression) {
+		case "payload = :old":
+			if !exists || s(cur["payload"]) != s(ti.Put.ExpressionAttributeValues[":old"]) {
+				return nil, &types.TransactionCanceledException{}
+			}
+		case "attribute_not_exists(pk)":
+			if exists {
+				return nil, &types.TransactionCanceledException{}
+			}
+		}
+	}
+	for _, ti := range in.TransactItems {
+		f.items[compositeKey(ti.Put.Item)] = ti.Put.Item
+	}
+	return &dynamodb.TransactWriteItemsOutput{}, nil
 }
 
 func sampleItem(id string) model.Item {
@@ -251,5 +275,41 @@ func TestStore_TradeRoundTripAndIsolation(t *testing.T) {
 	}
 	if trades, _ := st.ListTrades(ctx, "g1"); len(trades) != 2 {
 		t.Fatalf("ListTrades picked up items/ledger: %d, want 2", len(trades))
+	}
+}
+
+func TestStore_SellItemConflictWritesNothing(t *testing.T) {
+	st := New(newFake(), "t")
+	ctx := context.Background()
+	if err := st.PutItem(ctx, "g1", sampleItem("ITEMA")); err != nil {
+		t.Fatalf("PutItem: %v", err)
+	}
+	now := time.Now().UTC()
+
+	// Another writer changes the item between SellItem's read and its write.
+	_, _, err := st.SellItem(ctx, "g1", "ITEMA", func(it model.Item) (model.Item, model.LedgerEntry, error) {
+		edited := it
+		edited.Name = "renamed meanwhile"
+		if err := st.PutItem(ctx, "g1", edited); err != nil {
+			t.Fatalf("PutItem: %v", err)
+		}
+		return model.ApplySale(it, model.SellInput{ClientULID: "SALE1", Coins: model.Currency{GP: 5}}, now)
+	})
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("SellItem err = %v, want ErrConflict", err)
+	}
+	if _, found, _ := st.GetLedgerEntry(ctx, "g1", "SALE1"); found {
+		t.Fatal("a conflicted sale still wrote its ledger entry")
+	}
+	if it, _ := st.GetItem(ctx, "g1", "ITEMA"); it.Status == model.StatusSold {
+		t.Fatal("a conflicted sale still marked the item sold")
+	}
+
+	// With no interference the same sale goes through.
+	sold, entry, err := st.SellItem(ctx, "g1", "ITEMA", func(it model.Item) (model.Item, model.LedgerEntry, error) {
+		return model.ApplySale(it, model.SellInput{ClientULID: "SALE1", Coins: model.Currency{GP: 5}}, now)
+	})
+	if err != nil || sold.Status != model.StatusSold || entry.Kind != model.LedgerSale {
+		t.Fatalf("SellItem = %+v, %+v, %v", sold, entry, err)
 	}
 }
