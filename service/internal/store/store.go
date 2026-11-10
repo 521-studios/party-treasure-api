@@ -360,6 +360,92 @@ func (s *Store) GetTrade(ctx context.Context, gameID, id string) (model.Trade, b
 	return t, true, nil
 }
 
+// ResolveTrade reads a trade, lets apply resolve it (reading any items it needs
+// through getItem), and writes apply's trade, items and optional ledger entry in
+// one DynamoDB transaction. The trade and every item are conditioned on their
+// payloads still being the ones read, so a concurrent accept, decline or cancel
+// (or an item edit) fails with ErrConflict instead of transferring twice or
+// ending "cancelled" after money moved. ErrNotFound when the trade is missing;
+// an error from apply is returned unchanged, with nothing written.
+func (s *Store) ResolveTrade(ctx context.Context, gameID, tradeID string,
+	apply func(t model.Trade, getItem func(id string) (model.Item, error)) (model.Trade, []model.Item, *model.LedgerEntry, error)) (model.Trade, error) {
+	read := func(k map[string]types.AttributeValue) (map[string]types.AttributeValue, error) {
+		out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(s.table), Key: k})
+		if err != nil {
+			return nil, err
+		}
+		if out.Item == nil {
+			return nil, ErrNotFound
+		}
+		return out.Item, nil
+	}
+	tradeRaw, err := read(key(gameID, tradeSK(tradeID)))
+	if err != nil {
+		return model.Trade{}, err
+	}
+	t, err := decodePayload[model.Trade](tradeRaw)
+	if err != nil {
+		return model.Trade{}, err
+	}
+	itemRaw := map[string]types.AttributeValue{} // item id → payload as read
+	getItem := func(id string) (model.Item, error) {
+		raw, err := read(key(gameID, itemSK(id)))
+		if err != nil {
+			return model.Item{}, err
+		}
+		itemRaw[id] = raw["payload"]
+		return decodePayload[model.Item](raw)
+	}
+	resolved, items, entry, err := apply(t, getItem)
+	if err != nil {
+		return model.Trade{}, err
+	}
+
+	unchanged := func(k map[string]types.AttributeValue, v any, old types.AttributeValue) (types.TransactWriteItem, error) {
+		av, err := withPayload(k, v)
+		if err != nil {
+			return types.TransactWriteItem{}, err
+		}
+		return types.TransactWriteItem{Put: &types.Put{
+			TableName:                 aws.String(s.table),
+			Item:                      av,
+			ConditionExpression:       aws.String("payload = :old"),
+			ExpressionAttributeValues: map[string]types.AttributeValue{":old": old},
+		}}, nil
+	}
+	put, err := unchanged(key(gameID, tradeSK(tradeID)), resolved, tradeRaw["payload"])
+	if err != nil {
+		return model.Trade{}, err
+	}
+	puts := []types.TransactWriteItem{put}
+	for _, it := range items {
+		old, ok := itemRaw[it.ID]
+		if !ok {
+			return model.Trade{}, fmt.Errorf("store: trade item %s was not read through getItem", it.ID)
+		}
+		put, err := unchanged(key(gameID, itemSK(it.ID)), it, old)
+		if err != nil {
+			return model.Trade{}, err
+		}
+		puts = append(puts, put)
+	}
+	if entry != nil {
+		av, err := withPayload(key(gameID, ledgerSK(entry.ID)), *entry)
+		if err != nil {
+			return model.Trade{}, err
+		}
+		puts = append(puts, types.TransactWriteItem{Put: &types.Put{
+			TableName:           aws.String(s.table),
+			Item:                av,
+			ConditionExpression: aws.String("attribute_not_exists(pk)"),
+		}})
+	}
+	if _, err := s.db.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: puts}); err != nil {
+		return model.Trade{}, conflictOr(err)
+	}
+	return resolved, nil
+}
+
 // ListTrades returns a party's trades, sorted by id (ULID → creation order).
 // Non-nil so an empty party encodes as [] not null.
 func (s *Store) ListTrades(ctx context.Context, gameID string) ([]model.Trade, error) {

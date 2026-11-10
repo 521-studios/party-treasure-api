@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -549,5 +550,23 @@ func TestContentRef_DerivedRoundTrip(t *testing.T) {
 	}
 	if ref.isEmpty() {
 		t.Fatal("derived ref reported empty")
+	}
+}
+
+func TestTradeInputCap(t *testing.T) {
+	ids := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("I%d", i)
+		}
+		return out
+	}
+	full := TradeInput{From: OwnerPool, To: "CHARACTER#1", ItemIDs: ids(MaxTradeItems)}
+	if err := full.Validate(); err != nil {
+		t.Fatalf("trade of exactly %d items rejected: %v", MaxTradeItems, err)
+	}
+	over := TradeInput{From: OwnerPool, To: "CHARACTER#1", ItemIDs: ids(MaxTradeItems + 1)}
+	if err := over.Validate(); err == nil {
+		t.Fatalf("trade of %d items accepted", MaxTradeItems+1)
 	}
 }

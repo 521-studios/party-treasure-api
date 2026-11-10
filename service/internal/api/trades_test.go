@@ -336,3 +336,84 @@ func TestTrade_ListReturnsTrades(t *testing.T) {
 		t.Fatalf("list = %d trades, want 2", len(trades))
 	}
 }
+
+// raceTrade sets up a pool→CHARACTER#1 trade of one item + 30gp on a race
+// handler, and returns a second handler over the same table that doesn't trigger
+// the race, for the request that lands first.
+func raceTrade(t *testing.T) (gm *handler, race *raceDynamo, other http.Handler, tradeID, itemID string) {
+	t.Helper()
+	gm, race, st := newRaceHandler(t)
+	router := partyRoutes(gm)
+	itemID = releaseOne(t, router, "R1", `{"gp":100}`)
+	_, tr := postTrade(t, router, `{"from":"POOL","to":"CHARACTER#1","item_ids":["`+itemID+`"],"coins":{"gp":30}}`)
+	plain := &handler{cfg: gm.cfg}
+	plain.cfg.Store = st
+	return gm, race, partyRoutes(plain), tr.ID, itemID
+}
+
+func tradeLedger(t *testing.T, h *handler) (entries int, bal map[string]model.Currency) {
+	t.Helper()
+	ledger, err := h.cfg.Store.ListLedger(context.Background(), "g1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range ledger {
+		if e.Kind == model.LedgerTrade {
+			entries++
+		}
+	}
+	return entries, model.Balances(ledger)
+}
+
+func TestTrade_ConcurrentAcceptsTransferOnce(t *testing.T) {
+	gm, race, other, id, _ := raceTrade(t)
+	race.before = func() {
+		if rec := do(t, other, http.MethodPost, tradesPath+"/"+id+"/accept", ""); rec.Code != http.StatusOK {
+			t.Errorf("first accept = %d; body=%s", rec.Code, rec.Body)
+		}
+	}
+	rec := do(t, partyRoutes(gm), http.MethodPost, tradesPath+"/"+id+"/accept", "")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("second accept = %d, want 409; body=%s", rec.Code, rec.Body)
+	}
+	n, bal := tradeLedger(t, gm)
+	if n != 1 || bal["CHARACTER#1"] != (model.Currency{GP: 30}) || bal[model.OwnerPool] != (model.Currency{GP: 70}) {
+		t.Fatalf("trade entries = %d, balances = %+v; want one 30gp transfer", n, bal)
+	}
+}
+
+func TestTrade_CancelDuringAcceptMovesNothing(t *testing.T) {
+	gm, race, other, id, itemID := raceTrade(t)
+	race.before = func() {
+		if rec := do(t, other, http.MethodPost, tradesPath+"/"+id+"/cancel", ""); rec.Code != http.StatusOK {
+			t.Errorf("cancel = %d; body=%s", rec.Code, rec.Body)
+		}
+	}
+	rec := do(t, partyRoutes(gm), http.MethodPost, tradesPath+"/"+id+"/accept", "")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("accept over a cancel = %d, want 409; body=%s", rec.Code, rec.Body)
+	}
+	if n, _ := tradeLedger(t, gm); n != 0 {
+		t.Fatalf("cancelled trade still wrote %d ledger entries", n)
+	}
+	if it, _ := gm.cfg.Store.GetItem(context.Background(), "g1", itemID); it.Owner != model.OwnerPool {
+		t.Fatalf("cancelled trade moved the item to %q", it.Owner)
+	}
+}
+
+func TestTrade_CancelLosingToAcceptStaysAccepted(t *testing.T) {
+	gm, race, other, id, _ := raceTrade(t)
+	race.before = func() {
+		if rec := do(t, other, http.MethodPost, tradesPath+"/"+id+"/accept", ""); rec.Code != http.StatusOK {
+			t.Errorf("accept = %d; body=%s", rec.Code, rec.Body)
+		}
+	}
+	rec := do(t, partyRoutes(gm), http.MethodPost, tradesPath+"/"+id+"/cancel", "")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("cancel over an accept = %d, want 409; body=%s", rec.Code, rec.Body)
+	}
+	tr, _, _ := gm.cfg.Store.GetTrade(context.Background(), "g1", id)
+	if tr.Status != model.TradeAccepted {
+		t.Fatalf("trade status = %q after money moved, want accepted", tr.Status)
+	}
+}
