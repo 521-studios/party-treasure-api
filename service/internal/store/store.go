@@ -149,11 +149,6 @@ func (s *Store) PutParty(ctx context.Context, p model.Party) error {
 
 // --- Items ---
 
-// PutItem creates or replaces one held item under a party.
-func (s *Store) PutItem(ctx context.Context, gameID string, it model.Item) error {
-	return s.putPayload(ctx, key(gameID, itemSK(it.ID)), it)
-}
-
 // UpdateItem reads an item, passes it to apply, and writes apply's result only
 // if the item is still the one read. A concurrent trade accept, sale or other
 // edit in between fails with ErrConflict, so a stale edit can't put back an old

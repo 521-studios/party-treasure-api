@@ -356,6 +356,10 @@ func TestHandlers_StoreErrorsAre500(t *testing.T) {
 	if rec := do(t, router, http.MethodPost, relPath, `{"client_ulid":"C1","items":[{"ref":{"game_id":"g"},"qty":1,"name":"x"}]}`); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("release under store error = %d, want 500", rec.Code)
 	}
+	// Item PATCH: loading the item (GetItem) fails → 500, not a 404 or 409.
+	if rec := do(t, router, http.MethodPatch, "/api/party/parties/g1/items/I1", `{"name":"x"}`); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("item PATCH under store error = %d, want 500", rec.Code)
+	}
 	// Treasure: the item list (Query) fails → 500.
 	if rec := do(t, router, http.MethodGet, treasurePath, ""); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("treasure under store error = %d, want 500", rec.Code)

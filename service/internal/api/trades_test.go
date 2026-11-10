@@ -426,9 +426,10 @@ func TestTrade_ItemEditedDuringAcceptIs409(t *testing.T) {
 	gm, race, _, id, itemID := raceTrade(t)
 	st := gm.cfg.Store
 	race.before = func() { // a GM edit to the traded item lands between read and write
-		it, _ := st.GetItem(context.Background(), "g1", itemID)
-		it.Name = "renamed meanwhile"
-		_ = st.PutItem(context.Background(), "g1", it) // unconditional, so the race hook stays armed
+		_, _ = st.UpdateItem(context.Background(), "g1", itemID, func(it model.Item) (model.Item, error) {
+			it.Name = "renamed meanwhile"
+			return it, nil
+		})
 	}
 	rec := do(t, partyRoutes(gm), http.MethodPost, tradesPath+"/"+id+"/accept", "")
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed while resolving") {
