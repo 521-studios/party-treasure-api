@@ -462,6 +462,10 @@ func ApplyItemUpdate(it Item, up ItemUpdate, now time.Time) (Item, error) {
 	return out, nil
 }
 
+// MaxReleaseItems keeps a release (its items + one ledger entry) inside one
+// DynamoDB transaction, which holds at most 100 actions.
+const MaxReleaseItems = 99
+
 // ReleaseInput is the POST /releases body: the idempotency key, the items to add
 // to the pool, and the coins dropped with them.
 type ReleaseInput struct {
@@ -475,6 +479,9 @@ type ReleaseInput struct {
 func (in *ReleaseInput) Validate() error {
 	if strings.TrimSpace(in.ClientULID) == "" {
 		return fmt.Errorf("client_ulid is required")
+	}
+	if len(in.Items) > MaxReleaseItems {
+		return fmt.Errorf("a release holds at most %d items", MaxReleaseItems)
 	}
 	for i := range in.Items {
 		if in.Items[i].Ref.isEmpty() {

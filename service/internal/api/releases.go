@@ -213,27 +213,7 @@ func (h *handler) createRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Idempotency + collision guard: look up ANY ledger entry at this id (a
-	// release's id IS its client_ulid, sharing the LEDGER# namespace with currency
-	// moves). A same-id release replays (200); a same-id NON-release entry is a
-	// collision — a bare create here would OVERWRITE that append-only move row and
-	// corrupt the balance, so reject it (409) instead. (5l2p)
-	prior, found, err := h.cfg.Store.GetLedgerEntry(r.Context(), gameID, in.ClientULID)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, errBody("could not check for a prior release"))
-		return
-	}
-	if found {
-		if prior.Kind != model.LedgerRelease {
-			writeJSON(w, http.StatusConflict, errBody("client_ulid collides with an existing non-release ledger entry"))
-			return
-		}
-		items, err := h.resolveItems(r.Context(), gameID, prior.ItemIDs)
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, errBody("could not load the prior release"))
-			return
-		}
-		writeJSON(w, http.StatusOK, releaseResult{Items: items, Ledger: prior})
+	if h.replayRelease(w, r, gameID, in.ClientULID) {
 		return
 	}
 
@@ -242,10 +222,6 @@ func (h *handler) createRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// ponytail: items are written before the ledger key that de-dupes them, so two
-	// *concurrent* identical requests could both create items (sequential retries —
-	// the real idempotency case — are covered). Close it with a conditional ledger
-	// put (attribute_not_exists) if concurrent double-submits ever show up.
 	now := time.Now().UTC()
 	created := make([]model.Item, 0, len(in.Items))
 	itemIDs := make([]string, 0, len(in.Items))
@@ -268,10 +244,6 @@ func (h *handler) createRelease(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, errBody(err.Error()))
 			return
 		}
-		if err := h.cfg.Store.PutItem(r.Context(), gameID, it); err != nil {
-			writeJSON(w, http.StatusInternalServerError, errBody("could not save released item"))
-			return
-		}
 		created = append(created, it)
 		itemIDs = append(itemIDs, it.ID)
 	}
@@ -283,17 +255,46 @@ func (h *handler) createRelease(w http.ResponseWriter, r *http.Request) {
 		At:      now,
 		ItemIDs: itemIDs,
 	}
-	if err := h.cfg.Store.PutLedger(r.Context(), gameID, entry); errors.Is(err, store.ErrConflict) {
-		// Another request took this client_ulid after our check. A retry replays
-		// it, or reports the collision.
-		writeJSON(w, http.StatusConflict, errBody("a concurrent request used this client_ulid; retry"))
+	switch err := h.cfg.Store.CreateRelease(r.Context(), gameID, created, entry); {
+	case errors.Is(err, store.ErrConflict):
+		// Another request took this client_ulid after our check, and nothing of
+		// ours was written. The same release replays; anything else collides.
+		if !h.replayRelease(w, r, gameID, in.ClientULID) {
+			writeJSON(w, http.StatusConflict, errBody("a concurrent request used this client_ulid; retry"))
+		}
 		return
-	} else if err != nil {
-		writeJSON(w, http.StatusInternalServerError, errBody("could not save the release ledger entry"))
+	case err != nil:
+		internalError(w, r, "could not save the release", err)
 		return
 	}
 
 	writeJSON(w, http.StatusCreated, releaseResult{Items: created, Ledger: entry})
+}
+
+// replayRelease writes the response for a client_ulid that is already a ledger
+// entry and reports whether it did. A prior release replays (200). Any other entry
+// at that id is a collision (409): a release shares the LEDGER# namespace with
+// currency moves and sales, and must not stand in for one. (5l2p)
+func (h *handler) replayRelease(w http.ResponseWriter, r *http.Request, gameID, id string) bool {
+	prior, found, err := h.cfg.Store.GetLedgerEntry(r.Context(), gameID, id)
+	if err != nil {
+		internalError(w, r, "could not check for a prior release", err)
+		return true
+	}
+	if !found {
+		return false
+	}
+	if prior.Kind != model.LedgerRelease {
+		writeJSON(w, http.StatusConflict, errBody("client_ulid collides with an existing non-release ledger entry"))
+		return true
+	}
+	items, err := h.resolveItems(r.Context(), gameID, prior.ItemIDs)
+	if err != nil {
+		internalError(w, r, "could not load the prior release", err)
+		return true
+	}
+	writeJSON(w, http.StatusOK, releaseResult{Items: items, Ledger: prior})
+	return true
 }
 
 // defaultSalePercent resolves the party's default sale percent for newly-released

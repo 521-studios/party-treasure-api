@@ -209,6 +209,38 @@ func (s *Store) SellItem(ctx context.Context, gameID, itemID string,
 	return sold, entry, nil
 }
 
+// CreateRelease writes a release's new items and its ledger entry in one DynamoDB
+// transaction, every put conditioned on its key being unused. So a second release
+// under the same client_ulid fails with ErrConflict and writes no items: no orphans
+// in the pool. A transaction holds at most 100 actions (ReleaseInput caps items).
+func (s *Store) CreateRelease(ctx context.Context, gameID string, items []model.Item, entry model.LedgerEntry) error {
+	puts := make([]types.TransactWriteItem, 0, len(items)+1)
+	add := func(k map[string]types.AttributeValue, v any) error {
+		av, err := withPayload(k, v)
+		if err != nil {
+			return err
+		}
+		puts = append(puts, types.TransactWriteItem{Put: &types.Put{
+			TableName:           aws.String(s.table),
+			Item:                av,
+			ConditionExpression: aws.String("attribute_not_exists(pk)"),
+		}})
+		return nil
+	}
+	for _, it := range items {
+		if err := add(key(gameID, itemSK(it.ID)), it); err != nil {
+			return err
+		}
+	}
+	if err := add(key(gameID, ledgerSK(entry.ID)), entry); err != nil {
+		return err
+	}
+	if _, err := s.db.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: puts}); err != nil {
+		return conflictOr(err)
+	}
+	return nil
+}
+
 // conflictOr maps a lost conditional write to ErrConflict and returns any other
 // error unchanged. A cancelled transaction counts as a conflict only when a
 // condition failed or another transaction collided; a throttled or validation
