@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/521studios/party-treasure-api/internal/model"
+	"github.com/521studios/party-treasure-api/internal/store"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 )
 
 const tradesPath = "/api/party/parties/g1/trades"
@@ -415,5 +418,54 @@ func TestTrade_CancelLosingToAcceptStaysAccepted(t *testing.T) {
 	tr, _, _ := gm.cfg.Store.GetTrade(context.Background(), "g1", id)
 	if tr.Status != model.TradeAccepted {
 		t.Fatalf("trade status = %q after money moved, want accepted", tr.Status)
+	}
+}
+
+func TestTrade_ItemEditedDuringAcceptIs409(t *testing.T) {
+	gm, race, _, id, itemID := raceTrade(t)
+	st := gm.cfg.Store
+	race.before = func() { // a GM edit to the traded item lands between read and write
+		it, _ := st.GetItem(context.Background(), "g1", itemID)
+		it.Name = "renamed meanwhile"
+		_ = st.PutItem(context.Background(), "g1", it) // unconditional, so the race hook stays armed
+	}
+	rec := do(t, partyRoutes(gm), http.MethodPost, tradesPath+"/"+id+"/accept", "")
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed while resolving") {
+		t.Fatalf("accept over an item edit = %d %s, want 409 changed while resolving", rec.Code, rec.Body)
+	}
+	it, _ := st.GetItem(context.Background(), "g1", itemID)
+	if it.Owner != model.OwnerPool || it.Name != "renamed meanwhile" {
+		t.Fatalf("item = %q owned by %q; want the edit kept and no transfer", it.Name, it.Owner)
+	}
+	if n, _ := tradeLedger(t, gm); n != 0 {
+		t.Fatalf("trade wrote %d ledger entries over a conflict", n)
+	}
+}
+
+// itemReadFails fails item reads once armed, leaving every other call alone.
+type itemReadFails struct {
+	*memDynamo
+	armed bool
+}
+
+func (d *itemReadFails) GetItem(ctx context.Context, in *dynamodb.GetItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
+	if d.armed && strings.HasPrefix(av(in.Key["sk"]), "ITEM#") {
+		return nil, errBoom
+	}
+	return d.memDynamo.GetItem(ctx, in, opts...)
+}
+
+func TestTrade_AcceptItemReadFailureIs500(t *testing.T) {
+	base, _ := newHandler(t, true, 0)
+	db := &itemReadFails{memDynamo: newMem()}
+	h := &handler{cfg: base.cfg}
+	h.cfg.Store = store.New(db, "t")
+	router := partyRoutes(h)
+	itemID := releaseOne(t, router, "R1", `{"gp":0}`)
+	_, tr := postTrade(t, router, `{"from":"POOL","to":"CHARACTER#1","item_ids":["`+itemID+`"]}`)
+	db.armed = true
+	// A store blip must not read as "stale offer" (409), or a client could abandon a valid trade.
+	if rec := do(t, router, http.MethodPost, tradesPath+"/"+tr.ID+"/accept", ""); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("accept with a failing item read = %d, want 500; body=%s", rec.Code, rec.Body)
 	}
 }

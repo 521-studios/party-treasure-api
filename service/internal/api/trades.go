@@ -59,9 +59,9 @@ func (h *handler) createTrade(w http.ResponseWriter, r *http.Request) {
 	}
 	// ...and `from` can currently cover the coins.
 	if !model.IsZeroCurrency(in.Coins) {
-		ok, code, err := h.fromCanCover(r.Context(), gameID, in.From, in.Coins)
+		ok, err := h.fromCanCover(r.Context(), gameID, in.From, in.Coins)
 		if err != nil {
-			writeJSON(w, code, errBody(err.Error()))
+			internalError(w, r, "could not load the ledger", err)
 			return
 		}
 		if !ok {
@@ -139,7 +139,7 @@ func (h *handler) acceptTrade(w http.ResponseWriter, r *http.Request) {
 			// two different trades from one owner accepted at once can overdraw it
 			// (balances may already go negative via adjust). Guard per-owner if that
 			// ever matters.
-			ok, _, err := h.fromCanCover(ctx, gameID, t.From, t.Coins)
+			ok, err := h.fromCanCover(ctx, gameID, t.From, t.Coins)
 			if err != nil {
 				return t, nil, nil, err
 			}
@@ -247,10 +247,10 @@ func (h *handler) checkItemsOwnedBy(ctx context.Context, gameID string, itemIDs 
 }
 
 // fromCanCover reports whether owner's current ledger balance covers coins.
-func (h *handler) fromCanCover(ctx context.Context, gameID, owner string, coins model.Currency) (bool, int, error) {
+func (h *handler) fromCanCover(ctx context.Context, gameID, owner string, coins model.Currency) (bool, error) {
 	ledger, err := h.cfg.Store.ListLedger(ctx, gameID)
 	if err != nil {
-		return false, http.StatusInternalServerError, fmt.Errorf("could not load the ledger")
+		return false, fmt.Errorf("load the ledger: %w", err)
 	}
-	return model.CanCover(model.Balances(ledger)[owner], coins), http.StatusOK, nil
+	return model.CanCover(model.Balances(ledger)[owner], coins), nil
 }
