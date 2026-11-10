@@ -176,11 +176,6 @@ func (s *Store) UpdateParty(ctx context.Context, gameID string, apply func(model
 	return updated, nil
 }
 
-// PutParty creates or replaces a party's settings singleton.
-func (s *Store) PutParty(ctx context.Context, p model.Party) error {
-	return s.putPayload(ctx, key(p.GameID, settingsSK), p)
-}
-
 // --- Items ---
 
 // UpdateItem reads an item, passes it to apply, and writes apply's result only

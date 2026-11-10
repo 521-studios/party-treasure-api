@@ -171,8 +171,11 @@ func TestStore_PartyRoundTripAndNotFound(t *testing.T) {
 	if _, err := st.GetParty(ctx, "g1"); err != ErrNotFound {
 		t.Fatalf("GetParty unset = %v, want ErrNotFound", err)
 	}
-	if err := st.PutParty(ctx, model.Party{GameID: "g1", DefaultSalePercent: 75}); err != nil {
-		t.Fatalf("PutParty: %v", err)
+	if _, err := st.UpdateParty(ctx, "g1", func(p model.Party) (model.Party, error) {
+		p.DefaultSalePercent = 75
+		return p, nil
+	}); err != nil {
+		t.Fatalf("UpdateParty: %v", err)
 	}
 	got, err := st.GetParty(ctx, "g1")
 	if err != nil {
