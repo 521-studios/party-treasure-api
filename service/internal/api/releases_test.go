@@ -307,6 +307,7 @@ func TestRelease_RejectsBadBody(t *testing.T) {
 		"empty ref":           `{"client_ulid":"C1","items":[{"qty":1}]}`,
 		"unknown field":       `{"client_ulid":"C1","bogus":1}`,
 		"malformed json":      `{`,
+		"over 99 items":       `{"client_ulid":"C1","items":[` + strings.Repeat(`{"ref":{"game_id":"g"},"qty":1},`, 99) + `{"ref":{"game_id":"g"},"qty":1}]}`,
 	} {
 		if rec := do(t, router, http.MethodPost, relPath, body); rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s: = %d, want 400; body=%s", name, rec.Code, rec.Body)

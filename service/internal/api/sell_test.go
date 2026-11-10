@@ -232,3 +232,53 @@ func TestRelease_LosingRaceForItsIDIs409(t *testing.T) {
 		t.Fatalf("release losing a race for its id = %d, want 409; body=%s", rec.Code, rec.Body)
 	}
 }
+
+// itemCount is how many items the table holds for the party.
+func itemCount(t *testing.T, st *store.Store) int {
+	t.Helper()
+	items, err := st.ListItems(context.Background(), "g1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(items)
+}
+
+func TestRelease_LosingRaceWritesNoItems(t *testing.T) {
+	gm, race, st := newRaceHandler(t)
+	race.before = func() { // a non-release entry takes the id between check and write
+		_ = st.PutLedger(context.Background(), "g1", model.LedgerEntry{ID: "R1", Kind: model.LedgerSale, Coins: model.Currency{GP: 9}})
+	}
+	rec := do(t, partyRoutes(gm), http.MethodPost, relPath,
+		`{"client_ulid":"R1","items":[{"ref":{"game_id":"Weapons:1"},"name":"Sword","qty":1}]}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("release losing a race for its id = %d, want 409; body=%s", rec.Code, rec.Body)
+	}
+	if n := itemCount(t, st); n != 0 {
+		t.Fatalf("losing release left %d orphan item(s), want 0", n)
+	}
+}
+
+func TestRelease_LosingRaceToSameReleaseReplays(t *testing.T) {
+	gm, race, st := newRaceHandler(t)
+	race.before = func() { // the same release, committed by a parallel request
+		it := model.Item{ID: "WINNER", Name: "Sword", Qty: 1, Owner: model.OwnerPool, Status: model.StatusHeld}
+		err := st.CreateRelease(context.Background(), "g1", []model.Item{it},
+			model.LedgerEntry{ID: "R1", Kind: model.LedgerRelease, ItemIDs: []string{"WINNER"}})
+		if err != nil {
+			t.Errorf("parallel release: %v", err)
+		}
+	}
+	rec := do(t, partyRoutes(gm), http.MethodPost, relPath,
+		`{"client_ulid":"R1","items":[{"ref":{"game_id":"Weapons:1"},"name":"Sword","qty":1}]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("release losing a same-id race = %d, want 200 replay; body=%s", rec.Code, rec.Body)
+	}
+	var res releaseResult
+	_ = json.Unmarshal(rec.Body.Bytes(), &res)
+	if len(res.Items) != 1 || res.Items[0].ID != "WINNER" {
+		t.Fatalf("replay items = %+v, want the winner's", res.Items)
+	}
+	if n := itemCount(t, st); n != 1 {
+		t.Fatalf("items = %d, want 1 (no duplicate from the loser)", n)
+	}
+}
