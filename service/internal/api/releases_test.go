@@ -12,6 +12,7 @@ import (
 	"github.com/521studios/party-treasure-api/internal/letsroll"
 	"github.com/521studios/party-treasure-api/internal/model"
 	"github.com/521studios/party-treasure-api/internal/store"
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/go-chi/chi/v5"
@@ -30,6 +31,11 @@ func av(v types.AttributeValue) string            { return v.(*types.AttributeVa
 func ck(k map[string]types.AttributeValue) string { return av(k["pk"]) + "\x00" + av(k["sk"]) }
 
 func (m *memDynamo) PutItem(_ context.Context, in *dynamodb.PutItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
+	if aws.ToString(in.ConditionExpression) == "attribute_not_exists(pk)" {
+		if _, exists := m.items[ck(in.Item)]; exists {
+			return nil, &types.ConditionalCheckFailedException{}
+		}
+	}
 	m.items[ck(in.Item)] = in.Item
 	return &dynamodb.PutItemOutput{}, nil
 }
@@ -52,6 +58,35 @@ func (m *memDynamo) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(
 	return &dynamodb.QueryOutput{Items: out}, nil
 }
 
+// conditionFailed is the cancel DynamoDB returns when a transaction's condition fails.
+func conditionFailed() error {
+	return &types.TransactionCanceledException{
+		CancellationReasons: []types.CancellationReason{{Code: aws.String("ConditionalCheckFailed")}},
+	}
+}
+
+// TransactWriteItems applies the puts all-or-nothing, honouring the two
+// conditions the store uses: "payload = :old" and "attribute_not_exists(pk)".
+func (m *memDynamo) TransactWriteItems(_ context.Context, in *dynamodb.TransactWriteItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
+	for _, ti := range in.TransactItems {
+		cur, exists := m.items[ck(ti.Put.Item)]
+		switch aws.ToString(ti.Put.ConditionExpression) {
+		case "payload = :old":
+			if !exists || av(cur["payload"]) != av(ti.Put.ExpressionAttributeValues[":old"]) {
+				return nil, conditionFailed()
+			}
+		case "attribute_not_exists(pk)":
+			if exists {
+				return nil, conditionFailed()
+			}
+		}
+	}
+	for _, ti := range in.TransactItems {
+		m.items[ck(ti.Put.Item)] = ti.Put.Item
+	}
+	return &dynamodb.TransactWriteItemsOutput{}, nil
+}
+
 // partyRoutes mounts the party subtree with its real gates, seeding the
 // verified-token context the auth middleware would set. This isolates the gates +
 // handlers from the JWT machinery (covered in auth_test).
@@ -65,6 +100,7 @@ func partyRoutes(h *handler) http.Handler {
 	r.Route("/api/party/parties/{gameID}", func(r chi.Router) {
 		r.With(h.requireReleaseAuth).Post("/releases", h.createRelease)
 		r.With(h.requireGM).Patch("/items/{itemID}", h.updateItem)
+		r.With(h.requireGM).Post("/items/{itemID}/sell", h.sellItem)
 		r.With(h.requireGM).Post("/ledger", h.createLedgerEntry)
 		r.With(h.requireMember).Get("/treasure", h.getTreasure)
 		r.With(h.requireMember).Post("/trades", h.createTrade)
@@ -289,6 +325,9 @@ func (errDynamo) GetItem(context.Context, *dynamodb.GetItemInput, ...func(*dynam
 }
 func (errDynamo) Query(context.Context, *dynamodb.QueryInput, ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
 	return nil, errBoom
+}
+func (errDynamo) TransactWriteItems(context.Context, *dynamodb.TransactWriteItemsInput, ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
+	return nil, errorString("boom")
 }
 func (errDynamo) DeleteItem(context.Context, *dynamodb.DeleteItemInput, ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
 	return nil, errBoom

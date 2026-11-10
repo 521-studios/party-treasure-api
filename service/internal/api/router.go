@@ -59,6 +59,8 @@ func NewRouter(cfg Config) *chi.Mux {
 		r.Route("/api/party/parties/{gameID}", func(r chi.Router) {
 			// Item lifecycle mutations (assign/for_sale/status/identify) are GM-only.
 			r.With(h.requireGM).Patch("/items/{itemID}", h.updateItem)
+			// Selling credits coins, so it is GM-only like the other money moves.
+			r.With(h.requireGM).Post("/items/{itemID}/sell", h.sellItem)
 			// Currency moves (assign/split/adjust) into the ledger are GM-only.
 			r.With(h.requireGM).Post("/ledger", h.createLedgerEntry)
 			// Viewing the party's treasure is open to any campaign member; a

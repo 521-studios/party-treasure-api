@@ -7,6 +7,7 @@ package model
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -174,8 +175,9 @@ type LedgerEntry struct {
 	Allocations []Allocation `json:"allocations,omitempty"`
 	Note        string       `json:"note,omitempty"`
 	At          time.Time    `json:"at"`
-	// ItemIDs are the items a "release" entry created, so an idempotent replay can
-	// rebuild the same {items, ledger} result. Empty for non-release kinds.
+	// ItemIDs are the items a "release" entry created, or the one item a "sale"
+	// sold, so an idempotent replay can rebuild the same result. Empty for other
+	// kinds.
 	ItemIDs []string `json:"item_ids,omitempty"`
 }
 
@@ -571,4 +573,53 @@ func (in *TradeInput) Validate() error {
 		return fmt.Errorf("a trade must move at least one item or some coins")
 	}
 	return nil
+}
+
+// ErrAlreadySold is returned by ApplySale for an item whose status is already sold.
+var ErrAlreadySold = errors.New("item is already sold")
+
+// SellInput is the POST /items/{itemID}/sell body. The GM enters the coins the
+// sale raised, because the API holds no prices. ClientULID becomes the sale
+// ledger entry's id, which makes the sale idempotent.
+type SellInput struct {
+	ClientULID string   `json:"client_ulid"`
+	Coins      Currency `json:"coins"`
+	Note       string   `json:"note,omitempty"`
+}
+
+// Validate checks the sell request. A zero-coin sale is allowed: the GM may give
+// away worthless loot.
+func (in *SellInput) Validate() error {
+	if strings.TrimSpace(in.ClientULID) == "" {
+		return fmt.Errorf("client_ulid is required")
+	}
+	for _, c := range []int{in.Coins.CP, in.Coins.SP, in.Coins.GP, in.Coins.PP} {
+		if c < 0 {
+			return fmt.Errorf("coin amounts must be >= 0")
+		}
+	}
+	return nil
+}
+
+// ApplySale returns the sold item and the sale ledger entry for it. The coins go
+// to the item's owner: the pool for pool loot, the character for an assigned
+// item. It is pure and never mutates it.
+func ApplySale(it Item, in SellInput, now time.Time) (Item, LedgerEntry, error) {
+	if it.Status == StatusSold {
+		return Item{}, LedgerEntry{}, ErrAlreadySold
+	}
+	out := it
+	out.History = append(append([]ItemEvent(nil), it.History...), ItemEvent{At: now, Kind: "sold", Note: in.Note})
+	out.Status = StatusSold
+	out.ForSale = false
+	entry := LedgerEntry{
+		ID:          in.ClientULID,
+		Kind:        LedgerSale,
+		Coins:       in.Coins,
+		Allocations: []Allocation{{Owner: it.Owner, Coins: in.Coins}},
+		Note:        in.Note,
+		At:          now,
+		ItemIDs:     []string{it.ID},
+	}
+	return out, entry, nil
 }
