@@ -65,7 +65,7 @@ func (h *handler) requireGM(next http.Handler) http.Handler {
 			return
 		}
 		if !game.AmGM {
-			writeJSON(w, http.StatusForbidden, errBody("only the GM can release treasure"))
+			writeJSON(w, http.StatusForbidden, errBody("only the GM can do this"))
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(withGM(r.Context(), true)))
