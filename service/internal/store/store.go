@@ -203,14 +203,30 @@ func (s *Store) SellItem(ctx context.Context, gameID, itemID string,
 			}},
 		},
 	})
-	var canceled *types.TransactionCanceledException
-	if errors.As(err, &canceled) {
-		return model.Item{}, model.LedgerEntry{}, ErrConflict
-	}
 	if err != nil {
-		return model.Item{}, model.LedgerEntry{}, err
+		return model.Item{}, model.LedgerEntry{}, conflictOr(err)
 	}
 	return sold, entry, nil
+}
+
+// conflictOr maps a lost conditional write to ErrConflict and returns any other
+// error unchanged. A cancelled transaction counts as a conflict only when a
+// condition failed or another transaction collided; a throttled or validation
+// cancel is a real error.
+func conflictOr(err error) error {
+	var condFailed *types.ConditionalCheckFailedException
+	if errors.As(err, &condFailed) {
+		return ErrConflict
+	}
+	var canceled *types.TransactionCanceledException
+	if errors.As(err, &canceled) {
+		for _, r := range canceled.CancellationReasons {
+			if c := aws.ToString(r.Code); c == "ConditionalCheckFailed" || c == "TransactionConflict" {
+				return ErrConflict
+			}
+		}
+	}
+	return err
 }
 
 // GetItem returns one held item by id, or ErrNotFound when absent.
@@ -249,9 +265,23 @@ func (s *Store) ListItems(ctx context.Context, gameID string) ([]model.Item, err
 
 // --- Ledger ---
 
-// PutLedger creates or replaces one ledger entry under a party.
+// PutLedger creates one ledger entry under a party. The ledger is append-only,
+// so an id that is already taken fails with ErrConflict instead of overwriting
+// the entry (and the coins) already there.
 func (s *Store) PutLedger(ctx context.Context, gameID string, e model.LedgerEntry) error {
-	return s.putPayload(ctx, key(gameID, ledgerSK(e.ID)), e)
+	item, err := withPayload(key(gameID, ledgerSK(e.ID)), e)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.PutItem(ctx, &dynamodb.PutItemInput{
+		TableName:           aws.String(s.table),
+		Item:                item,
+		ConditionExpression: aws.String("attribute_not_exists(pk)"),
+	})
+	if err != nil {
+		return conflictOr(err)
+	}
+	return nil
 }
 
 // ListLedger returns a party's ledger entries, sorted by id (ULID → time order).

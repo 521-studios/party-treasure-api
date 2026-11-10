@@ -283,7 +283,12 @@ func (h *handler) createRelease(w http.ResponseWriter, r *http.Request) {
 		At:      now,
 		ItemIDs: itemIDs,
 	}
-	if err := h.cfg.Store.PutLedger(r.Context(), gameID, entry); err != nil {
+	if err := h.cfg.Store.PutLedger(r.Context(), gameID, entry); errors.Is(err, store.ErrConflict) {
+		// Another request took this client_ulid after our check. A retry replays
+		// it, or reports the collision.
+		writeJSON(w, http.StatusConflict, errBody("a concurrent request used this client_ulid; retry"))
+		return
+	} else if err != nil {
 		writeJSON(w, http.StatusInternalServerError, errBody("could not save the release ledger entry"))
 		return
 	}

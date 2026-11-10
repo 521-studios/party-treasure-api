@@ -1,11 +1,16 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
+	"github.com/521studios/party-treasure-api/internal/letsroll"
 	"github.com/521studios/party-treasure-api/internal/model"
+	"github.com/521studios/party-treasure-api/internal/store"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 )
 
 func sellPath(id string) string { return itemPath(id) + "/sell" }
@@ -107,5 +112,123 @@ func TestLedger_MoveCollidingWithSaleIs409(t *testing.T) {
 		`{"kind":"assign","client_ulid":"SALE1","to":"CHARACTER#1","coins":{"gp":4}}`)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("move reusing a sale's id = %d, want 409; body=%s", rec.Code, rec.Body)
+	}
+}
+
+// raceDynamo runs before once, just ahead of the first conditional write, to
+// stand in for a request landing between a handler's check and its write.
+type raceDynamo struct {
+	*memDynamo
+	before func()
+}
+
+func (d *raceDynamo) fire() {
+	if f := d.before; f != nil {
+		d.before = nil
+		f()
+	}
+}
+
+func (d *raceDynamo) TransactWriteItems(ctx context.Context, in *dynamodb.TransactWriteItemsInput, opts ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
+	d.fire()
+	return d.memDynamo.TransactWriteItems(ctx, in, opts...)
+}
+
+func (d *raceDynamo) PutItem(ctx context.Context, in *dynamodb.PutItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
+	if in.ConditionExpression != nil {
+		d.fire()
+	}
+	return d.memDynamo.PutItem(ctx, in, opts...)
+}
+
+// newRaceHandler returns a GM handler over a raceDynamo, plus a store that
+// writes to the same table without triggering the race.
+func newRaceHandler(t *testing.T) (*handler, *raceDynamo, *store.Store) {
+	t.Helper()
+	srv := gmServer(t, true, 0)
+	t.Cleanup(srv.Close)
+	race := &raceDynamo{memDynamo: newMem()}
+	return &handler{cfg: Config{Env: "test", Store: store.New(race, "t"), LetsRoll: letsroll.New(srv.URL)}},
+		race, store.New(race.memDynamo, "t")
+}
+
+func TestSell_SameIDOnAnotherItemIs409(t *testing.T) {
+	gm, _ := newHandler(t, true, 0)
+	first := seedItem(t, gm)
+	rec := do(t, partyRoutes(gm), http.MethodPost, relPath,
+		`{"client_ulid":"SEED2","items":[{"ref":{"game_id":"Weapons:2"},"name":"Mace","qty":1}]}`)
+	var res releaseResult
+	_ = json.Unmarshal(rec.Body.Bytes(), &res)
+	second := res.Items[0].ID
+
+	if rec := do(t, partyRoutes(gm), http.MethodPost, sellPath(first), `{"client_ulid":"SALE1","coins":{"gp":2}}`); rec.Code != http.StatusCreated {
+		t.Fatalf("sell = %d; body=%s", rec.Code, rec.Body)
+	}
+	if rec := do(t, partyRoutes(gm), http.MethodPost, sellPath(second), `{"client_ulid":"SALE1","coins":{"gp":2}}`); rec.Code != http.StatusConflict {
+		t.Fatalf("same id, other item = %d, want 409; body=%s", rec.Code, rec.Body)
+	}
+	if got := poolGP(t, gm); got != 2 {
+		t.Fatalf("pool gp = %d, want 2", got)
+	}
+}
+
+func TestSell_LostRaceToSameIDReplays(t *testing.T) {
+	gm, race, st := newRaceHandler(t)
+	id := seedItem(t, gm)
+	race.before = func() { // the same sale, committed by a parallel request
+		_, _, err := st.SellItem(context.Background(), "g1", id, func(it model.Item) (model.Item, model.LedgerEntry, error) {
+			return model.ApplySale(it, model.SellInput{ClientULID: "SALE1", Coins: model.Currency{GP: 6}}, time.Now().UTC())
+		})
+		if err != nil {
+			t.Errorf("parallel sale: %v", err)
+		}
+	}
+	if rec := do(t, partyRoutes(gm), http.MethodPost, sellPath(id), `{"client_ulid":"SALE1","coins":{"gp":6}}`); rec.Code != http.StatusOK {
+		t.Fatalf("sell that lost a same-id race = %d, want 200; body=%s", rec.Code, rec.Body)
+	}
+	if got := poolGP(t, gm); got != 6 {
+		t.Fatalf("pool gp = %d, want 6 (credited once)", got)
+	}
+}
+
+func TestSell_ItemChangedMidSaleIs409(t *testing.T) {
+	gm, race, st := newRaceHandler(t)
+	id := seedItem(t, gm)
+	race.before = func() { // a GM edit lands between the read and the write
+		it, _ := st.GetItem(context.Background(), "g1", id)
+		it.Name = "renamed meanwhile"
+		_ = st.PutItem(context.Background(), "g1", it)
+	}
+	if rec := do(t, partyRoutes(gm), http.MethodPost, sellPath(id), `{"client_ulid":"SALE1","coins":{"gp":6}}`); rec.Code != http.StatusConflict {
+		t.Fatalf("sell over a concurrent edit = %d, want 409; body=%s", rec.Code, rec.Body)
+	}
+	if got := poolGP(t, gm); got != 0 {
+		t.Fatalf("pool gp = %d, want 0", got)
+	}
+}
+
+func TestLedger_MoveLosingRaceToSaleIs409AndKeepsTheSale(t *testing.T) {
+	gm, race, st := newRaceHandler(t)
+	race.before = func() {
+		_ = st.PutLedger(context.Background(), "g1", model.LedgerEntry{ID: "M1", Kind: model.LedgerSale, Coins: model.Currency{GP: 9}})
+	}
+	rec := do(t, partyRoutes(gm), http.MethodPost, "/api/party/parties/g1/ledger",
+		`{"kind":"adjust","client_ulid":"M1","owner":"CHARACTER#1","coins":{"gp":1}}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("move losing a race to a sale = %d, want 409; body=%s", rec.Code, rec.Body)
+	}
+	if e, _, _ := st.GetLedgerEntry(context.Background(), "g1", "M1"); e.Kind != model.LedgerSale || e.Coins.GP != 9 {
+		t.Fatalf("sale entry was overwritten: %+v", e)
+	}
+}
+
+func TestRelease_LosingRaceForItsIDIs409(t *testing.T) {
+	gm, race, st := newRaceHandler(t)
+	race.before = func() {
+		_ = st.PutLedger(context.Background(), "g1", model.LedgerEntry{ID: "R1", Kind: model.LedgerSale, Coins: model.Currency{GP: 9}})
+	}
+	rec := do(t, partyRoutes(gm), http.MethodPost, relPath, `{"client_ulid":"R1","coins":{"gp":1}}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("release losing a race for its id = %d, want 409; body=%s", rec.Code, rec.Body)
 	}
 }

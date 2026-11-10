@@ -31,6 +31,11 @@ func av(v types.AttributeValue) string            { return v.(*types.AttributeVa
 func ck(k map[string]types.AttributeValue) string { return av(k["pk"]) + "\x00" + av(k["sk"]) }
 
 func (m *memDynamo) PutItem(_ context.Context, in *dynamodb.PutItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
+	if aws.ToString(in.ConditionExpression) == "attribute_not_exists(pk)" {
+		if _, exists := m.items[ck(in.Item)]; exists {
+			return nil, &types.ConditionalCheckFailedException{}
+		}
+	}
 	m.items[ck(in.Item)] = in.Item
 	return &dynamodb.PutItemOutput{}, nil
 }
@@ -53,6 +58,13 @@ func (m *memDynamo) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(
 	return &dynamodb.QueryOutput{Items: out}, nil
 }
 
+// conditionFailed is the cancel DynamoDB returns when a transaction's condition fails.
+func conditionFailed() error {
+	return &types.TransactionCanceledException{
+		CancellationReasons: []types.CancellationReason{{Code: aws.String("ConditionalCheckFailed")}},
+	}
+}
+
 // TransactWriteItems applies the puts all-or-nothing, honouring the two
 // conditions the store uses: "payload = :old" and "attribute_not_exists(pk)".
 func (m *memDynamo) TransactWriteItems(_ context.Context, in *dynamodb.TransactWriteItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
@@ -61,11 +73,11 @@ func (m *memDynamo) TransactWriteItems(_ context.Context, in *dynamodb.TransactW
 		switch aws.ToString(ti.Put.ConditionExpression) {
 		case "payload = :old":
 			if !exists || av(cur["payload"]) != av(ti.Put.ExpressionAttributeValues[":old"]) {
-				return nil, &types.TransactionCanceledException{}
+				return nil, conditionFailed()
 			}
 		case "attribute_not_exists(pk)":
 			if exists {
-				return nil, &types.TransactionCanceledException{}
+				return nil, conditionFailed()
 			}
 		}
 	}

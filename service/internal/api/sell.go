@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -32,7 +31,7 @@ func (h *handler) sellItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.replaySale(w, r.Context(), gameID, itemID, in.ClientULID) {
+	if h.replaySale(w, r, gameID, itemID, in.ClientULID) {
 		return
 	}
 
@@ -50,11 +49,11 @@ func (h *handler) sellItem(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrConflict):
 		// A same-id request that won the race is a replay. Anything else changed
 		// the item underneath us; the client should reload and retry.
-		if !h.replaySale(w, r.Context(), gameID, itemID, in.ClientULID) {
+		if !h.replaySale(w, r, gameID, itemID, in.ClientULID) {
 			writeJSON(w, http.StatusConflict, errBody("the item changed while selling it; reload and retry"))
 		}
 	default:
-		writeJSON(w, http.StatusInternalServerError, errBody("could not sell the item"))
+		internalError(w, r, "could not sell the item", err)
 	}
 }
 
@@ -62,10 +61,10 @@ func (h *handler) sellItem(w http.ResponseWriter, r *http.Request) {
 // and reports whether it did. A prior sale of this item replays (200). Any other
 // entry at that id is a collision (409): replaying it would silently drop this
 // sale.
-func (h *handler) replaySale(w http.ResponseWriter, ctx context.Context, gameID, itemID, id string) bool {
-	prior, found, err := h.cfg.Store.GetLedgerEntry(ctx, gameID, id)
+func (h *handler) replaySale(w http.ResponseWriter, r *http.Request, gameID, itemID, id string) bool {
+	prior, found, err := h.cfg.Store.GetLedgerEntry(r.Context(), gameID, id)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, errBody("could not check for a prior sale"))
+		internalError(w, r, "could not check for a prior sale", err)
 		return true
 	}
 	if !found {
@@ -75,9 +74,9 @@ func (h *handler) replaySale(w http.ResponseWriter, ctx context.Context, gameID,
 		writeJSON(w, http.StatusConflict, errBody("client_ulid collides with an existing ledger entry"))
 		return true
 	}
-	it, err := h.cfg.Store.GetItem(ctx, gameID, itemID)
+	it, err := h.cfg.Store.GetItem(r.Context(), gameID, itemID)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, errBody("could not load the sold item"))
+		internalError(w, r, "could not load the sold item", err)
 		return true
 	}
 	writeJSON(w, http.StatusOK, sellResult{Item: it, Ledger: prior})

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 
 	"github.com/521studios/party-treasure-api/internal/auth"
@@ -52,3 +53,9 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 }
 
 func errBody(msg string) map[string]string { return map[string]string{"error": msg} }
+
+// internalError logs err, which the client never sees, and writes a 500 with msg.
+func internalError(w http.ResponseWriter, r *http.Request, msg string, err error) {
+	slog.ErrorContext(r.Context(), msg, "path", r.URL.Path, "error", err)
+	writeJSON(w, http.StatusInternalServerError, errBody(msg))
+}

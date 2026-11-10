@@ -29,6 +29,11 @@ func compositeKey(k map[string]types.AttributeValue) string {
 }
 
 func (f *fakeDynamo) PutItem(_ context.Context, in *dynamodb.PutItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
+	if aws.ToString(in.ConditionExpression) == "attribute_not_exists(pk)" {
+		if _, exists := f.items[compositeKey(in.Item)]; exists {
+			return nil, &types.ConditionalCheckFailedException{}
+		}
+	}
 	f.items[compositeKey(in.Item)] = in.Item
 	return &dynamodb.PutItemOutput{}, nil
 }
@@ -54,6 +59,13 @@ func (f *fakeDynamo) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func
 	return &dynamodb.QueryOutput{Items: out}, nil
 }
 
+// conditionFailed is the cancel DynamoDB returns when a transaction's condition fails.
+func conditionFailed() error {
+	return &types.TransactionCanceledException{
+		CancellationReasons: []types.CancellationReason{{Code: aws.String("ConditionalCheckFailed")}},
+	}
+}
+
 // TransactWriteItems applies the puts all-or-nothing, honouring the two
 // conditions the store uses: "payload = :old" and "attribute_not_exists(pk)".
 func (f *fakeDynamo) TransactWriteItems(_ context.Context, in *dynamodb.TransactWriteItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
@@ -62,11 +74,11 @@ func (f *fakeDynamo) TransactWriteItems(_ context.Context, in *dynamodb.Transact
 		switch aws.ToString(ti.Put.ConditionExpression) {
 		case "payload = :old":
 			if !exists || s(cur["payload"]) != s(ti.Put.ExpressionAttributeValues[":old"]) {
-				return nil, &types.TransactionCanceledException{}
+				return nil, conditionFailed()
 			}
 		case "attribute_not_exists(pk)":
 			if exists {
-				return nil, &types.TransactionCanceledException{}
+				return nil, conditionFailed()
 			}
 		}
 	}
@@ -311,5 +323,48 @@ func TestStore_SellItemConflictWritesNothing(t *testing.T) {
 	})
 	if err != nil || sold.Status != model.StatusSold || entry.Kind != model.LedgerSale {
 		t.Fatalf("SellItem = %+v, %+v, %v", sold, entry, err)
+	}
+}
+
+func TestStore_LedgerIsAppendOnly(t *testing.T) {
+	st := New(newFake(), "t")
+	ctx := context.Background()
+	sale := model.LedgerEntry{ID: "L1", Kind: model.LedgerSale, Coins: model.Currency{GP: 5}}
+	if err := st.PutLedger(ctx, "g1", sale); err != nil {
+		t.Fatalf("PutLedger: %v", err)
+	}
+	if err := st.PutLedger(ctx, "g1", model.LedgerEntry{ID: "L1", Kind: model.LedgerAdjust}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("PutLedger over an existing id = %v, want ErrConflict", err)
+	}
+	if e, _, _ := st.GetLedgerEntry(ctx, "g1", "L1"); e.Kind != model.LedgerSale {
+		t.Fatalf("entry was overwritten: %+v", e)
+	}
+
+	// A sale whose ledger id is taken writes nothing, not even the item.
+	if err := st.PutItem(ctx, "g1", sampleItem("ITEMA")); err != nil {
+		t.Fatalf("PutItem: %v", err)
+	}
+	_, _, err := st.SellItem(ctx, "g1", "ITEMA", func(it model.Item) (model.Item, model.LedgerEntry, error) {
+		return model.ApplySale(it, model.SellInput{ClientULID: "L1", Coins: model.Currency{GP: 1}}, time.Now().UTC())
+	})
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("SellItem onto a taken ledger id = %v, want ErrConflict", err)
+	}
+	if it, _ := st.GetItem(ctx, "g1", "ITEMA"); it.Status == model.StatusSold {
+		t.Fatal("item was marked sold although its sale was refused")
+	}
+}
+
+func TestConflictOr_OnlyConflictsAreConflicts(t *testing.T) {
+	cancel := func(code string) error {
+		return &types.TransactionCanceledException{CancellationReasons: []types.CancellationReason{{Code: aws.String(code)}}}
+	}
+	for code, want := range map[string]bool{"ConditionalCheckFailed": true, "TransactionConflict": true, "ThrottlingError": false} {
+		if got := errors.Is(conflictOr(cancel(code)), ErrConflict); got != want {
+			t.Fatalf("%s: conflict = %v, want %v", code, got, want)
+		}
+	}
+	if !errors.Is(conflictOr(&types.ConditionalCheckFailedException{}), ErrConflict) {
+		t.Fatal("a failed put condition is not a conflict")
 	}
 }
