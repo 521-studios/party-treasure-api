@@ -462,12 +462,12 @@ func ApplyItemUpdate(it Item, up ItemUpdate, now time.Time) (Item, error) {
 	return out, nil
 }
 
-// ReleaseInput is the POST /releases body: the idempotency key, the items to add
-// to the pool, and the coins dropped with them.
 // MaxReleaseItems keeps a release (its items + one ledger entry) inside one
 // DynamoDB transaction, which holds at most 100 actions.
 const MaxReleaseItems = 99
 
+// ReleaseInput is the POST /releases body: the idempotency key, the items to add
+// to the pool, and the coins dropped with them.
 type ReleaseInput struct {
 	ClientULID string      `json:"client_ulid"`
 	Items      []ItemInput `json:"items,omitempty"`

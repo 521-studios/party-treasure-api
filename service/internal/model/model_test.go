@@ -306,6 +306,23 @@ func TestReleaseInputValidate(t *testing.T) {
 		t.Fatalf("valid release rejected: %v", err)
 	}
 
+	// The cap is exactly MaxReleaseItems: 99 fits a transaction, 100 does not.
+	items := func(n int) []ItemInput {
+		out := make([]ItemInput, n)
+		for i := range out {
+			out[i] = ItemInput{Ref: ContentRef{GameID: "g"}, Qty: 1}
+		}
+		return out
+	}
+	full := ReleaseInput{ClientULID: "x", Items: items(MaxReleaseItems)}
+	if err := full.Validate(); err != nil {
+		t.Fatalf("release of exactly %d items rejected: %v", MaxReleaseItems, err)
+	}
+	over := ReleaseInput{ClientULID: "x", Items: items(MaxReleaseItems + 1)}
+	if err := over.Validate(); err == nil {
+		t.Fatalf("release of %d items accepted", MaxReleaseItems+1)
+	}
+
 	bad := []ReleaseInput{
 		{}, // no client_ulid
 		{ClientULID: "x", Items: []ItemInput{{Qty: 1}}},                                                  // item ref empty
