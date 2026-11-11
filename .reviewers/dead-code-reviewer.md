@@ -33,3 +33,7 @@ Review PRs for **dead code introduction**. Go's compiler catches unused *locals*
 **Tooling:** CI does not run staticcheck or deadcode; prove dead code yourself with `grep -rn '<ident>' service/` and quote the result.
 
 **Severity:** P3 for all findings; P2 only when the PR leaves a registered handler/route with no caller or a half-migrated duplicate path.
+
+
+## Scratch copies only
+Destructive or proof checks (mutations, `.reviewers/bin/mutant.sh`, anything that writes files) run in a scratch copy, never the real checkout. Give the copy its own `git init` when a tool calls `git rev-parse`. Never edit, stage, revert or clean the working tree.

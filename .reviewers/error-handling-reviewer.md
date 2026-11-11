@@ -129,3 +129,7 @@ Review Go code for **error handling correctness**.
 4. Check `defer` calls on writers/flushers for lost errors; allow them on read-only resources.
 5. Flag `err ==` and type-assertion error checks against errors that may have been wrapped — these should use `errors.Is` / `errors.As`.
 6. When a caller is clearly branching on an error condition, verify the producer exposes a sentinel (or typed error) that the caller can match against.
+
+
+## Scratch copies only
+Destructive or proof checks (mutations, `.reviewers/bin/mutant.sh`, anything that writes files) run in a scratch copy, never the real checkout. Give the copy its own `git init` when a tool calls `git rev-parse`. Never edit, stage, revert or clean the working tree.

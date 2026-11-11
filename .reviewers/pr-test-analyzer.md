@@ -68,3 +68,7 @@ For each finding, emit a comment with:
 - **Suggested test** — one or two sentences naming the test and what it should verify
 
 Be thorough on critical paths, pragmatic on edge cases. Tests prevent real bugs — not metric satisfaction.
+
+
+## Scratch copies only
+Destructive or proof checks (mutations, `.reviewers/bin/mutant.sh`, anything that writes files) run in a scratch copy, never the real checkout. Give the copy its own `git init` when a tool calls `git rev-parse`. Never edit, stage, revert or clean the working tree.

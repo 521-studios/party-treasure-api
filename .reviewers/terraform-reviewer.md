@@ -50,3 +50,7 @@ infra (baseline) → apps (this repo) → infra-frontend
 **Cost discipline:** a new CloudFront distribution + ACM cert belongs in `infra-frontend`, never here — prefer a path behavior on the existing `party-treasure-cf` distribution.
 
 **Review approach:** for each `resource "aws_*"` / `module` in the diff, ask whether it belongs in the app layer or is overreach into `infra`/`infra-frontend`; flag forbidden resource types, cross-layer `terraform_remote_state` reads, hardcoded account IDs, and uncoordinated output-shape changes. Layering violations are **P1** and must be fixed in-PR.
+
+
+## Scratch copies only
+Destructive or proof checks (mutations, `.reviewers/bin/mutant.sh`, anything that writes files) run in a scratch copy, never the real checkout. Give the copy its own `git init` when a tool calls `git rev-parse`. Never edit, stage, revert or clean the working tree.

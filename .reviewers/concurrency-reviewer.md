@@ -273,3 +273,7 @@ Each tolerated use must have a comment explaining *why* it's not a channel. "Mut
 4. For each channel: identify the sender and verify it (not the receiver) closes the channel.
 5. For each function taking shared state (maps, pointers, struct fields) and launching goroutines: verify mutex or channel ownership.
 6. For each `time.After` inside a `for` loop: flag and suggest `time.NewTimer`.
+
+
+## Scratch copies only
+Destructive or proof checks (mutations, `.reviewers/bin/mutant.sh`, anything that writes files) run in a scratch copy, never the real checkout. Give the copy its own `git init` when a tool calls `git rev-parse`. Never edit, stage, revert or clean the working tree.
