@@ -472,6 +472,53 @@ func TestTrade_AcceptItemReadFailureIs500(t *testing.T) {
 	}
 }
 
+func TestTrade_AcceptItemGoneIs409(t *testing.T) {
+	base, _ := newHandler(t, true, 0)
+	db := newMem()
+	h := &handler{cfg: base.cfg}
+	h.cfg.Store = store.New(db, "t")
+	router := partyRoutes(h)
+	itemID := releaseOne(t, router, "R1", `{"gp":0}`)
+	_, tr := postTrade(t, router, `{"from":"POOL","to":"CHARACTER#1","item_ids":["`+itemID+`"]}`)
+	for k, it := range db.items { // no API path deletes items; simulate out-of-band drift
+		if av(it["sk"]) == "ITEM#"+itemID {
+			delete(db.items, k)
+		}
+	}
+	rec := do(t, router, http.MethodPost, tradesPath+"/"+tr.ID+"/accept", "")
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "not found") {
+		t.Fatalf("accept with the item gone = %d, want 409 naming it; body=%s", rec.Code, rec.Body)
+	}
+}
+
+// ledgerQueryFails fails ledger list reads once armed, leaving every other call alone.
+type ledgerQueryFails struct {
+	*memDynamo
+	armed bool
+}
+
+func (d *ledgerQueryFails) Query(ctx context.Context, in *dynamodb.QueryInput, opts ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
+	if d.armed && strings.HasPrefix(av(in.ExpressionAttributeValues[":sk"]), "LEDGER#") {
+		return nil, errBoom
+	}
+	return d.memDynamo.Query(ctx, in, opts...)
+}
+
+func TestTrade_OfferLedgerReadFailureIs500(t *testing.T) {
+	base, _ := newHandler(t, true, 0)
+	db := &ledgerQueryFails{memDynamo: newMem()}
+	h := &handler{cfg: base.cfg}
+	h.cfg.Store = store.New(db, "t")
+	router := partyRoutes(h)
+	releaseOne(t, router, "R1", `{"gp":100}`)
+	db.armed = true
+	// A store blip must not read as "can't cover" (400) or a conflict (409).
+	rec := do(t, router, http.MethodPost, tradesPath, `{"client_ulid":"T1","from":"POOL","to":"CHARACTER#1","coins":{"gp":10}}`)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("offer with a failing ledger read = %d, want 500; body=%s", rec.Code, rec.Body)
+	}
+}
+
 func TestItemPatch_StaleEditCantUndoATrade(t *testing.T) {
 	gm, race, other, id, itemID := raceTrade(t)
 	race.before = func() { // the trade is accepted between the PATCH's read and write
