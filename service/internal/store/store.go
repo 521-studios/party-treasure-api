@@ -130,8 +130,9 @@ func (s *Store) queryPrefix(ctx context.Context, gameID, prefix string) ([]map[s
 // GetParty returns a party's settings, or ErrNotFound when none saved.
 func (s *Store) GetParty(ctx context.Context, gameID string) (model.Party, error) {
 	out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: aws.String(s.table),
-		Key:       key(gameID, settingsSK),
+		TableName:      aws.String(s.table),
+		ConsistentRead: aws.Bool(true),
+		Key:            key(gameID, settingsSK),
 	})
 	if err != nil {
 		return model.Party{}, err
@@ -149,7 +150,7 @@ func (s *Store) GetParty(ctx context.Context, gameID string) (model.Party, error
 // returned unchanged, with nothing written.
 func (s *Store) UpdateParty(ctx context.Context, gameID string, apply func(model.Party) (model.Party, error)) (model.Party, error) {
 	k := key(gameID, settingsSK)
-	out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(s.table), Key: k})
+	out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(s.table), Key: k, ConsistentRead: aws.Bool(true)})
 	if err != nil {
 		return model.Party{}, err
 	}
@@ -185,7 +186,7 @@ func (s *Store) UpdateParty(ctx context.Context, gameID string, apply func(model
 // returned unchanged, with nothing written.
 func (s *Store) UpdateItem(ctx context.Context, gameID, itemID string, apply func(model.Item) (model.Item, error)) (model.Item, error) {
 	k := key(gameID, itemSK(itemID))
-	out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(s.table), Key: k})
+	out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(s.table), Key: k, ConsistentRead: aws.Bool(true)})
 	if err != nil {
 		return model.Item{}, err
 	}
@@ -225,8 +226,9 @@ func (s *Store) UpdateItem(ctx context.Context, gameID, itemID string, apply fun
 func (s *Store) SellItem(ctx context.Context, gameID, itemID string,
 	apply func(model.Item) (model.Item, model.LedgerEntry, error)) (model.Item, model.LedgerEntry, error) {
 	out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: aws.String(s.table),
-		Key:       key(gameID, itemSK(itemID)),
+		TableName:      aws.String(s.table),
+		ConsistentRead: aws.Bool(true),
+		Key:            key(gameID, itemSK(itemID)),
 	})
 	if err != nil {
 		return model.Item{}, model.LedgerEntry{}, err
@@ -326,8 +328,9 @@ func conflictOr(err error) error {
 // GetItem returns one held item by id, or ErrNotFound when absent.
 func (s *Store) GetItem(ctx context.Context, gameID, itemID string) (model.Item, error) {
 	out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: aws.String(s.table),
-		Key:       key(gameID, itemSK(itemID)),
+		TableName:      aws.String(s.table),
+		ConsistentRead: aws.Bool(true),
+		Key:            key(gameID, itemSK(itemID)),
 	})
 	if err != nil {
 		return model.Item{}, err
@@ -406,8 +409,9 @@ func (s *Store) PutTrade(ctx context.Context, gameID string, t model.Trade) erro
 // GetTrade returns one trade by id. found=false (nil error) when absent.
 func (s *Store) GetTrade(ctx context.Context, gameID, id string) (model.Trade, bool, error) {
 	out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: aws.String(s.table),
-		Key:       key(gameID, tradeSK(id)),
+		TableName:      aws.String(s.table),
+		ConsistentRead: aws.Bool(true),
+		Key:            key(gameID, tradeSK(id)),
 	})
 	if err != nil {
 		return model.Trade{}, false, err
@@ -432,7 +436,7 @@ func (s *Store) GetTrade(ctx context.Context, gameID, id string) (model.Trade, b
 func (s *Store) ResolveTrade(ctx context.Context, gameID, tradeID string,
 	apply func(t model.Trade, getItem func(id string) (model.Item, error)) (model.Trade, []model.Item, *model.LedgerEntry, error)) (model.Trade, error) {
 	read := func(k map[string]types.AttributeValue) (map[string]types.AttributeValue, error) {
-		out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(s.table), Key: k})
+		out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(s.table), Key: k, ConsistentRead: aws.Bool(true)})
 		if err != nil {
 			return nil, err
 		}
@@ -531,8 +535,9 @@ func (s *Store) ListTrades(ctx context.Context, gameID string) ([]model.Trade, e
 // on client-supplied-id currency moves. found=false when absent.
 func (s *Store) GetLedgerEntry(ctx context.Context, gameID, id string) (model.LedgerEntry, bool, error) {
 	out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: aws.String(s.table),
-		Key:       key(gameID, ledgerSK(id)),
+		TableName:      aws.String(s.table),
+		ConsistentRead: aws.Bool(true),
+		Key:            key(gameID, ledgerSK(id)),
 	})
 	if err != nil {
 		return model.LedgerEntry{}, false, err
