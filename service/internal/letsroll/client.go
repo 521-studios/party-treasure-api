@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -60,6 +61,8 @@ func (c *Client) FetchMembers(ctx context.Context, bearer, gameID string) ([]Mem
 	return m, err
 }
 
+const maxBody = 1 << 20
+
 // get GETs path as the user and decodes a 200 into out. 401/403/404 → ErrForbidden.
 func (c *Client) get(ctx context.Context, bearer, path, what string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
@@ -77,7 +80,8 @@ func (c *Client) get(ctx context.Context, bearer, path, what string, out any) er
 
 	switch resp.StatusCode {
 	case http.StatusOK:
-		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		// Cap the read: a party roster is a few KB; never buffer an unbounded body.
+		if err := json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(out); err != nil {
 			return fmt.Errorf("letsroll: decode %s: %w", what, err)
 		}
 		return nil

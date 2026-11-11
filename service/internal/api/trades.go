@@ -137,7 +137,7 @@ func (h *handler) controls(w http.ResponseWriter, r *http.Request) (mine func(ow
 	sub := auth.Subject(r.Context())
 	own := map[string]bool{}
 	for _, m := range members {
-		if sub != "" && strconv.Itoa(m.UserID) == sub {
+		if strconv.Itoa(m.UserID) == sub {
 			own["CHARACTER#"+strconv.Itoa(m.CharacterID)] = true
 		}
 	}
@@ -218,8 +218,7 @@ func (h *handler) acceptTrade(w http.ResponseWriter, r *http.Request) {
 }
 
 // declineTrade / cancelTrade resolve an offered trade without transferring
-// anything. Decline is the recipient's no; cancel is the offerer's withdrawal —
-// same effect here (no user→character mapping to distinguish the two callers yet).
+// anything. Decline is the recipient's no; cancel is the offerer's withdrawal.
 func (h *handler) declineTrade(w http.ResponseWriter, r *http.Request) {
 	h.resolveTrade(w, r, model.TradeDeclined, func(t model.Trade) string { return t.To })
 }

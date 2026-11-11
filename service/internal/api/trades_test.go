@@ -107,6 +107,7 @@ func TestTrade_PlayerActsOnlyForOwnCharacters(t *testing.T) {
 	_, toOther := offer(gm, "CHARACTER#1", "CHARACTER#2")
 	_, toMe := offer(gm, "CHARACTER#2", "CHARACTER#1")
 	_, toPool := offer(gm, "CHARACTER#1", model.OwnerPool)
+	_, toMeToo := offer(gm, "CHARACTER#2", "CHARACTER#1")
 
 	for _, c := range []struct {
 		id, verb string
@@ -118,6 +119,7 @@ func TestTrade_PlayerActsOnlyForOwnCharacters(t *testing.T) {
 		{toPool, "accept", http.StatusForbidden},   // to POOL: GM only
 		{toMe, "accept", http.StatusOK},            // to my character
 		{own, "cancel", http.StatusOK},             // my own offer
+		{toMeToo, "decline", http.StatusOK},        // to my character
 	} {
 		if got := act(player, c.id, c.verb); got != c.want {
 			t.Errorf("player %s trade %s = %d, want %d", c.verb, c.id, got, c.want)
@@ -142,9 +144,12 @@ func TestTrade_RosterFailureFailsClosed(t *testing.T) {
 		if rec, _ := postTrade(t, player, `{"from":"CHARACTER#1","to":"CHARACTER#2","coins":{"gp":1}}`); rec.Code != c.want {
 			t.Errorf("roster %d: offer = %d, want %d", c.roster, rec.Code, c.want)
 		}
-		_, tr := postTrade(t, gm, `{"from":"CHARACTER#2","to":"CHARACTER#1","coins":{"gp":1}}`)
-		if rec := do(t, player, http.MethodPost, tradesPath+"/"+tr.ID+"/accept", ""); rec.Code != c.want {
-			t.Errorf("roster %d: accept = %d, want %d", c.roster, rec.Code, c.want)
+		_, toMe := postTrade(t, gm, `{"from":"CHARACTER#2","to":"CHARACTER#1","coins":{"gp":1}}`)
+		_, fromMe := postTrade(t, gm, `{"from":"CHARACTER#1","to":"CHARACTER#2","coins":{"gp":1}}`)
+		for _, a := range []struct{ id, verb string }{{toMe.ID, "accept"}, {toMe.ID, "decline"}, {fromMe.ID, "cancel"}} {
+			if rec := do(t, player, http.MethodPost, tradesPath+"/"+a.id+"/"+a.verb, ""); rec.Code != c.want {
+				t.Errorf("roster %d: %s = %d, want %d", c.roster, a.verb, rec.Code, c.want)
+			}
 		}
 	}
 }

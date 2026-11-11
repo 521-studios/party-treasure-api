@@ -80,3 +80,17 @@ func TestFetchMembers_ForwardsBearerAndParsesRoster(t *testing.T) {
 		t.Fatalf("members = %+v", m)
 	}
 }
+
+func TestGet_CapsTheBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("["))
+		for i := 0; i < maxBody/10+1; i++ {
+			_, _ = w.Write([]byte(`{"a":1234},`))
+		}
+		_, _ = w.Write([]byte(`{}]`))
+	}))
+	defer srv.Close()
+	if _, err := New(srv.URL).FetchMembers(context.Background(), "t", "3"); err == nil {
+		t.Fatal("an over-cap roster decoded; want an error")
+	}
+}
