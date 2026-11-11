@@ -33,7 +33,9 @@ Env: `OIDC_ISSUER` (required), `OIDC_AUDIENCE`, `ENV`, `PARTY_TABLE`.
 
 ## Data model
 Single DynamoDB table keyed `PARTY#<game_id>` / (`SETTINGS` | `ITEM#<ulid>` |
-`LEDGER#<ulid>`). `ContentRef` is copied verbatim from encounter-builder-api so
+`LEDGER#<ulid>` | `TRADE#<ulid>` | `TRADEVER#<owner>`). `TRADEVER#` is a per-owner
+version only trade accepts condition on and bump, so racing trades from one owner
+can't overdraw it (missing = 0). `ContentRef` is copied verbatim from encounter-builder-api so
 released treasure refs are cross-service-compatible. `MaskItemFor(item, isGM)`
 hides a masked+unidentified item's identity from non-GM viewers.
 
