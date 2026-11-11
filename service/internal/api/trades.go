@@ -138,10 +138,9 @@ func (h *handler) acceptTrade(w http.ResponseWriter, r *http.Request) {
 		}
 		var entry *model.LedgerEntry
 		if !model.IsZeroCurrency(t.Coins) {
-			// ponytail: the cover check reads the ledger outside the transaction, so
-			// two different trades from one owner accepted at once can overdraw it
-			// (balances may already go negative via adjust). Guard per-owner if that
-			// ever matters.
+			// The cover check reads the ledger outside the transaction; ResolveTrade's
+			// per-owner trade version row makes a racing accept from the same owner
+			// fail with 409 instead of overdrawing (zd14).
 			ok, err := h.fromCanCover(ctx, gameID, t.From, t.Coins)
 			if err != nil {
 				return t, nil, nil, err

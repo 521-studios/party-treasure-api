@@ -48,13 +48,17 @@ const (
 	itemSKPrefix   = "ITEM#"
 	ledgerSKPrefix = "LEDGER#"
 	tradeSKPrefix  = "TRADE#"
-	settingsSK     = "SETTINGS" // singleton per party; not a prefixed range
+	// tradeVerSKPrefix + owner is a per-owner version row that only trade accepts
+	// read, condition on and bump (zd14). Not "TRADE#…", so ListTrades skips it.
+	tradeVerSKPrefix = "TRADEVER#"
+	settingsSK       = "SETTINGS" // singleton per party; not a prefixed range
 )
 
-func partyPK(gameID string) string { return "PARTY#" + gameID }
-func itemSK(id string) string      { return itemSKPrefix + id }
-func ledgerSK(id string) string    { return ledgerSKPrefix + id }
-func tradeSK(id string) string     { return tradeSKPrefix + id }
+func partyPK(gameID string) string   { return "PARTY#" + gameID }
+func itemSK(id string) string        { return itemSKPrefix + id }
+func ledgerSK(id string) string      { return ledgerSKPrefix + id }
+func tradeSK(id string) string       { return tradeSKPrefix + id }
+func tradeVerSK(owner string) string { return tradeVerSKPrefix + owner }
 
 func key(gameID, sk string) map[string]types.AttributeValue {
 	return map[string]types.AttributeValue{
@@ -432,8 +436,14 @@ func (s *Store) GetTrade(ctx context.Context, gameID, id string) (model.Trade, b
 // one DynamoDB transaction. The trade and every item are conditioned on their
 // payloads still being the ones read, so a concurrent accept, decline or cancel
 // (or an item edit) fails with ErrConflict instead of transferring twice or
-// ending "cancelled" after money moved. ErrNotFound when the trade is missing;
-// an error from apply is returned unchanged, with nothing written.
+// ending "cancelled" after money moved. A trade that moves coins also reads its
+// from-owner's trade version row BEFORE apply (so before any balance check apply
+// makes) and conditions on and bumps it, so two different trades from one owner
+// accepted at once can't both pass a stale cover check: the second gets
+// ErrConflict. A missing row is version 0 (no migration). Only trades touch the
+// row; other coin paths don't, as balances may already go negative via adjust.
+// ErrNotFound when the trade is missing; an error from apply is returned
+// unchanged, with nothing written.
 func (s *Store) ResolveTrade(ctx context.Context, gameID, tradeID string,
 	apply func(t model.Trade, getItem func(id string) (model.Item, error)) (model.Trade, []model.Item, *model.LedgerEntry, error)) (model.Trade, error) {
 	read := func(k map[string]types.AttributeValue) (map[string]types.AttributeValue, error) {
@@ -453,6 +463,22 @@ func (s *Store) ResolveTrade(ctx context.Context, gameID, tradeID string,
 	t, err := decodePayload[model.Trade](tradeRaw)
 	if err != nil {
 		return model.Trade{}, err
+	}
+	verKey := key(gameID, tradeVerSK(t.From))
+	var verOld types.AttributeValue // nil: no row yet (version 0)
+	ver := 0
+	if !model.IsZeroCurrency(t.Coins) {
+		raw, err := read(verKey)
+		switch {
+		case errors.Is(err, ErrNotFound):
+		case err != nil:
+			return model.Trade{}, err
+		default:
+			if ver, err = decodePayload[int](raw); err != nil {
+				return model.Trade{}, err
+			}
+			verOld = raw["payload"]
+		}
 	}
 	itemRaw := map[string]types.AttributeValue{} // item id → payload as read
 	getItem := func(id string) (model.Item, error) {
@@ -506,6 +532,26 @@ func (s *Store) ResolveTrade(ctx context.Context, gameID, tradeID string,
 			Item:                av,
 			ConditionExpression: aws.String("attribute_not_exists(pk)"),
 		}})
+		if model.IsZeroCurrency(t.Coins) {
+			return model.Trade{}, fmt.Errorf("store: trade %s wrote a ledger entry but moves no coins", tradeID)
+		}
+		if verOld == nil {
+			av, err := withPayload(verKey, ver+1)
+			if err != nil {
+				return model.Trade{}, err
+			}
+			puts = append(puts, types.TransactWriteItem{Put: &types.Put{
+				TableName:           aws.String(s.table),
+				Item:                av,
+				ConditionExpression: aws.String("attribute_not_exists(pk)"),
+			}})
+		} else {
+			put, err := unchanged(verKey, ver+1, verOld)
+			if err != nil {
+				return model.Trade{}, err
+			}
+			puts = append(puts, put)
+		}
 	}
 	if _, err := s.db.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: puts}); err != nil {
 		return model.Trade{}, conflictOr(err)

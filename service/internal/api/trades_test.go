@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -383,6 +384,51 @@ func TestTrade_ConcurrentAcceptsTransferOnce(t *testing.T) {
 	n, bal := tradeLedger(t, gm)
 	if n != 1 || bal["CHARACTER#1"] != (model.Currency{GP: 30}) || bal[model.OwnerPool] != (model.Currency{GP: 70}) {
 		t.Fatalf("trade entries = %d, balances = %+v; want one 30gp transfer", n, bal)
+	}
+}
+
+// Two different trades from one owner, each coverable alone but not together:
+// the accept that loses the race gets a 409 and the owner is not overdrawn (zd14).
+// Runs with no version row yet and with one already bumped by an earlier trade.
+func TestTrade_RacingTradesFromOneOwnerCannotOverdraw(t *testing.T) {
+	for _, priorTrade := range []bool{false, true} {
+		t.Run(fmt.Sprintf("priorTrade=%v", priorTrade), func(t *testing.T) { racingTradesFromOneOwner(t, priorTrade) })
+	}
+}
+
+func racingTradesFromOneOwner(t *testing.T, priorTrade bool) {
+	gm, race, st := newRaceHandler(t)
+	router := partyRoutes(gm)
+	releaseOne(t, router, "R1", `{"gp":100}`)
+	pool, trades := model.Currency{GP: 40}, 1
+	if priorTrade { // 1gp out first, so the version row exists before the race
+		_, c := postTrade(t, router, `{"from":"POOL","to":"CHARACTER#3","coins":{"gp":1}}`)
+		if rec := do(t, router, http.MethodPost, tradesPath+"/"+c.ID+"/accept", ""); rec.Code != http.StatusOK {
+			t.Fatalf("prior accept = %d; body=%s", rec.Code, rec.Body)
+		}
+		pool, trades = model.Currency{GP: 39}, 2
+	}
+	_, a := postTrade(t, router, `{"from":"POOL","to":"CHARACTER#1","coins":{"gp":60}}`)
+	_, b := postTrade(t, router, `{"from":"POOL","to":"CHARACTER#2","coins":{"gp":60}}`)
+	plain := &handler{cfg: gm.cfg}
+	plain.cfg.Store = st
+	race.before = func() {
+		if rec := do(t, partyRoutes(plain), http.MethodPost, tradesPath+"/"+a.ID+"/accept", ""); rec.Code != http.StatusOK {
+			t.Errorf("first accept = %d; body=%s", rec.Code, rec.Body)
+		}
+	}
+	rec := do(t, router, http.MethodPost, tradesPath+"/"+b.ID+"/accept", "")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("racing accept = %d, want 409; body=%s", rec.Code, rec.Body)
+	}
+	n, bal := tradeLedger(t, gm)
+	if n != trades || bal[model.OwnerPool] != pool || bal["CHARACTER#2"] != (model.Currency{}) {
+		t.Fatalf("trade entries = %d, balances = %+v; want only trade A applied", n, bal)
+	}
+	// The loser was only beaten by the race: with the version settled, a retry
+	// gets the honest answer (pool can't cover it), still a 409, nothing moved.
+	if rec := do(t, router, http.MethodPost, tradesPath+"/"+b.ID+"/accept", ""); rec.Code != http.StatusConflict {
+		t.Fatalf("retry = %d, want 409; body=%s", rec.Code, rec.Body)
 	}
 }
 
