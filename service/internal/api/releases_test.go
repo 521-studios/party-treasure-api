@@ -197,7 +197,7 @@ func TestRelease_HappyPathCreatesItemsAndLedger(t *testing.T) {
 	router := partyRoutes(h)
 
 	body := `{"client_ulid":"C1","coins":{"gp":25},"items":[
-		{"ref":{"game_id":"Weapons:1"},"name":"Longsword","qty":1},
+		{"ref":{"game_id":"Weapons:1"},"variant":"Striking (Greater)","name":"Longsword","qty":1},
 		{"ref":{"game_id":"Gems:1"},"name":"Ruby","qty":3,"sale_class":"pure_treasure"}
 	]}`
 	rec := do(t, router, http.MethodPost, relPath, body)
@@ -227,6 +227,9 @@ func TestRelease_HappyPathCreatesItemsAndLedger(t *testing.T) {
 	}
 	if ruby.SalePercent != 100 {
 		t.Fatalf("pure_treasure sale_percent = %d, want 100", ruby.SalePercent)
+	}
+	if sword.Variant != "Striking (Greater)" || ruby.Variant != "" {
+		t.Fatalf("variant not carried through: sword %q, ruby %q", sword.Variant, ruby.Variant)
 	}
 	if sword.SalePercent != model.DefaultSalePercentFallback {
 		t.Fatalf("normal sale_percent = %d, want fallback %d", sword.SalePercent, model.DefaultSalePercentFallback)

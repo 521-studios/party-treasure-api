@@ -138,8 +138,12 @@ type ItemEvent struct {
 // Masked+unidentified items hide their identity from non-GM viewers (see
 // MaskItemFor). Owner is OwnerPool or "CHARACTER#<id>".
 type Item struct {
-	ID          string      `json:"id"`
-	Ref         ContentRef  `json:"ref"`
+	ID  string     `json:"id"`
+	Ref ContentRef `json:"ref"`
+	// Variant is the chosen entry of the item's stat_block.variants, by name
+	// (e.g. "Striking (Greater)"), as encounter-builder-api sends it. Empty
+	// means the base item. Opaque here; the display side resolves it.
+	Variant     string      `json:"variant,omitempty"`
 	Name        string      `json:"name"`
 	Qty         int         `json:"qty"`
 	Masked      bool        `json:"masked"`
@@ -189,7 +193,7 @@ func (it *Item) Validate() error {
 
 // MaskItemFor returns the view of an item a given caller may see. A GM sees
 // everything. A non-GM viewing a masked, unidentified item gets its identity
-// stripped: the ref is blanked and the name becomes the mask label (or
+// stripped: the ref and variant are blanked and the name becomes the mask label (or
 // "Unidentified Item"). Identified or unmasked items are returned unchanged.
 // Pure function — it copies, never mutates the input.
 func MaskItemFor(item Item, isGM bool) Item {
@@ -197,6 +201,7 @@ func MaskItemFor(item Item, isGM bool) Item {
 		return item
 	}
 	item.Ref = ContentRef{}
+	item.Variant = ""
 	label := strings.TrimSpace(item.MaskLabel)
 	if label == "" {
 		label = "Unidentified Item"
@@ -402,6 +407,7 @@ func dedup(owners []string) []string {
 // a validated input onto a server-owned Item.
 type ItemInput struct {
 	Ref        ContentRef `json:"ref"`
+	Variant    string     `json:"variant,omitempty"`
 	Name       string     `json:"name"`
 	Qty        int        `json:"qty"`
 	Masked     bool       `json:"masked"`
