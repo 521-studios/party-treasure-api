@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
+	"github.com/521studios/party-treasure-api/internal/auth"
+	"github.com/521studios/party-treasure-api/internal/letsroll"
 	"github.com/521studios/party-treasure-api/internal/model"
 	"github.com/521studios/party-treasure-api/internal/store"
 	"github.com/521studios/party-treasure-api/internal/ulid"
@@ -17,11 +21,10 @@ import (
 // player-initiated write surface (everything else is GM-only), so it is gated with
 // requireMember rather than requireGM.
 //
-// ponytail: TRUST MODEL — party-treasure-api has no user→character mapping yet, so
-// a trade handler does NOT verify the caller actually controls the claimed `from`
-// owner. It trusts the claimed from/to within a cooperative, GM-run party (balances
-// are already member-visible, and a GM presides over the table). Per-character
-// authz is a future slice; do not infer it from the bearer here.
+// Per-character authZ (fcu0.2): the GM acts for any owner; a player only for
+// their own characters, per lets-roll's roster. A player offers only from their
+// own character (never POOL), accepts/declines only trades to it, and cancels
+// only offers from it.
 
 // createTrade records an offer to move items + coins from one owner to another.
 // Validated at offer time against current state (items exist + owned by from; from
@@ -35,6 +38,14 @@ func (h *handler) createTrade(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := in.Validate(); err != nil {
 		writeJSON(w, http.StatusBadRequest, errBody(err.Error()))
+		return
+	}
+	mine, ok := h.controls(w, r)
+	if !ok {
+		return
+	}
+	if !mine(in.From) {
+		writeJSON(w, http.StatusForbidden, errBody(notYours{}.Error()))
 		return
 	}
 
@@ -100,6 +111,39 @@ type tradeStale struct{ reason string }
 
 func (e tradeStale) Error() string { return "trade no longer valid: " + e.reason }
 
+// notYours is the error for acting for an owner the caller doesn't control.
+type notYours struct{}
+
+func (notYours) Error() string { return "you can only act for your own characters" }
+
+// controls reports which owners the caller may act for: any for the GM, else the
+// characters lets-roll lists for the caller's user id. Fails closed: on a roster
+// error it writes the response and returns ok=false.
+func (h *handler) controls(w http.ResponseWriter, r *http.Request) (mine func(owner string) bool, ok bool) {
+	if isGM(r.Context()) {
+		return func(string) bool { return true }, true
+	}
+	gameID := chi.URLParam(r, "gameID")
+	members, err := h.cfg.LetsRoll.FetchMembers(r.Context(), auth.RawToken(r.Context()), gameID)
+	if errors.Is(err, letsroll.ErrForbidden) {
+		writeJSON(w, http.StatusForbidden, errBody("not a member of this campaign"))
+		return nil, false
+	}
+	if err != nil {
+		slog.ErrorContext(r.Context(), "lets-roll roster fetch failed", "campaign", gameID, "error", err)
+		writeJSON(w, http.StatusBadGateway, errBody("could not verify your characters"))
+		return nil, false
+	}
+	sub := auth.Subject(r.Context())
+	own := map[string]bool{}
+	for _, m := range members {
+		if strconv.Itoa(m.UserID) == sub {
+			own["CHARACTER#"+strconv.Itoa(m.CharacterID)] = true
+		}
+	}
+	return func(owner string) bool { return own[owner] }, true
+}
+
 // acceptTrade transfers an offered trade's items + coins from `from` to `to`. It
 // re-validates against current state (an item may have moved or coins been spent
 // since the offer), so a stale offer fails with 409 instead of transferring. The
@@ -109,7 +153,14 @@ func (e tradeStale) Error() string { return "trade no longer valid: " + e.reason
 func (h *handler) acceptTrade(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	gameID := chi.URLParam(r, "gameID")
+	mine, ok := h.controls(w, r)
+	if !ok {
+		return
+	}
 	h.writeResolved(w, r, func(t model.Trade, getItem func(string) (model.Item, error)) (model.Trade, []model.Item, *model.LedgerEntry, error) {
+		if !mine(t.To) {
+			return t, nil, nil, notYours{}
+		}
 		if t.Status != model.TradeOffered {
 			return t, nil, nil, tradeNotOffered{t.Status}
 		}
@@ -167,18 +218,26 @@ func (h *handler) acceptTrade(w http.ResponseWriter, r *http.Request) {
 }
 
 // declineTrade / cancelTrade resolve an offered trade without transferring
-// anything. Decline is the recipient's no; cancel is the offerer's withdrawal —
-// same effect here (no user→character mapping to distinguish the two callers yet).
+// anything. Decline is the recipient's no; cancel is the offerer's withdrawal.
 func (h *handler) declineTrade(w http.ResponseWriter, r *http.Request) {
-	h.resolveTrade(w, r, model.TradeDeclined)
+	h.resolveTrade(w, r, model.TradeDeclined, func(t model.Trade) string { return t.To })
 }
 
 func (h *handler) cancelTrade(w http.ResponseWriter, r *http.Request) {
-	h.resolveTrade(w, r, model.TradeCancelled)
+	h.resolveTrade(w, r, model.TradeCancelled, func(t model.Trade) string { return t.From })
 }
 
-func (h *handler) resolveTrade(w http.ResponseWriter, r *http.Request, status string) {
+// resolveTrade closes an offered trade with status; side names the owner the
+// caller must control.
+func (h *handler) resolveTrade(w http.ResponseWriter, r *http.Request, status string, side func(model.Trade) string) {
+	mine, ok := h.controls(w, r)
+	if !ok {
+		return
+	}
 	h.writeResolved(w, r, func(t model.Trade, _ func(string) (model.Item, error)) (model.Trade, []model.Item, *model.LedgerEntry, error) {
+		if !mine(side(t)) {
+			return t, nil, nil, notYours{}
+		}
 		if t.Status != model.TradeOffered {
 			return t, nil, nil, tradeNotOffered{t.Status}
 		}
@@ -203,6 +262,8 @@ func (h *handler) writeResolved(w http.ResponseWriter, r *http.Request,
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, trade)
+	case errors.As(err, new(notYours)):
+		writeJSON(w, http.StatusForbidden, errBody(err.Error()))
 	case errors.Is(err, store.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, errBody("trade not found"))
 	case errors.As(err, &notOffered), errors.As(err, &stale):

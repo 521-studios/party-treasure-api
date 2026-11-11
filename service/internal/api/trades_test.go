@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/521studios/party-treasure-api/internal/letsroll"
 	"github.com/521studios/party-treasure-api/internal/model"
 	"github.com/521studios/party-treasure-api/internal/store"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -63,16 +64,93 @@ func TestTrade_OfferHappy(t *testing.T) {
 	}
 }
 
-func TestTrade_OfferByNonGMMemberAllowed(t *testing.T) {
+// playerAndGM returns GM and player (lets-roll user testSub, who plays
+// CHARACTER#1) routers over one store, with 50gp moved to CHARACTER#1 and
+// CHARACTER#2 each so either can offer coins.
+func playerAndGM(t *testing.T, rosterStatus int) (gm, player http.Handler) {
+	t.Helper()
 	mem := newMem()
-	gm := newHandlerMem(t, true, 0, mem)
-	player := newHandlerMem(t, false, 0, mem) // member, not GM
+	gm = partyRoutes(newHandlerMem(t, true, 0, mem))
+	srv := rosterServer(t, false, 0, rosterStatus)
+	t.Cleanup(srv.Close)
+	player = partyRoutes(&handler{cfg: Config{Env: "test", Store: store.New(mem, "t"), LetsRoll: letsroll.New(srv.URL)}})
+	releaseOne(t, gm, "R1", `{"gp":100}`)
+	for _, c := range []string{"CHARACTER#1", "CHARACTER#2"} {
+		_, tr := postTrade(t, gm, `{"from":"POOL","to":"`+c+`","coins":{"gp":50}}`)
+		if rec := do(t, gm, http.MethodPost, tradesPath+"/"+tr.ID+"/accept", ""); rec.Code != http.StatusOK {
+			t.Fatalf("seed %s = %d; body=%s", c, rec.Code, rec.Body)
+		}
+	}
+	return gm, player
+}
 
-	itemID := releaseOne(t, partyRoutes(gm), "R1", `{"gp":0}`)
-	rec, _ := postTrade(t, partyRoutes(player),
-		`{"from":"POOL","to":"CHARACTER#1","item_ids":["`+itemID+`"]}`)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("non-GM member offer = %d, want 201 (player-initiated); body=%s", rec.Code, rec.Body)
+func TestTrade_PlayerActsOnlyForOwnCharacters(t *testing.T) {
+	gm, player := playerAndGM(t, 0)
+	offer := func(r http.Handler, from, to string) (int, string) {
+		rec, tr := postTrade(t, r, `{"from":"`+from+`","to":"`+to+`","coins":{"gp":1}}`)
+		return rec.Code, tr.ID
+	}
+	act := func(r http.Handler, id, verb string) int {
+		return do(t, r, http.MethodPost, tradesPath+"/"+id+"/"+verb, "").Code
+	}
+
+	if code, _ := offer(player, "CHARACTER#2", "CHARACTER#1"); code != http.StatusForbidden {
+		t.Errorf("player offers from another's character = %d, want 403", code)
+	}
+	if code, _ := offer(player, model.OwnerPool, "CHARACTER#1"); code != http.StatusForbidden {
+		t.Errorf("player offers from POOL = %d, want 403", code)
+	}
+	code, own := offer(player, "CHARACTER#1", "CHARACTER#2")
+	if code != http.StatusCreated {
+		t.Fatalf("player offers from own character = %d, want 201", code)
+	}
+	_, toOther := offer(gm, "CHARACTER#1", "CHARACTER#2")
+	_, toMe := offer(gm, "CHARACTER#2", "CHARACTER#1")
+	_, toPool := offer(gm, "CHARACTER#1", model.OwnerPool)
+	_, toMeToo := offer(gm, "CHARACTER#2", "CHARACTER#1")
+
+	for _, c := range []struct {
+		id, verb string
+		want     int
+	}{
+		{toOther, "accept", http.StatusForbidden},  // to someone else
+		{toOther, "decline", http.StatusForbidden}, // to someone else
+		{toMe, "cancel", http.StatusForbidden},     // offered by someone else
+		{toPool, "accept", http.StatusForbidden},   // to POOL: GM only
+		{toMe, "accept", http.StatusOK},            // to my character
+		{own, "cancel", http.StatusOK},             // my own offer
+		{toMeToo, "decline", http.StatusOK},        // to my character
+	} {
+		if got := act(player, c.id, c.verb); got != c.want {
+			t.Errorf("player %s trade %s = %d, want %d", c.verb, c.id, got, c.want)
+		}
+	}
+	// The GM acts for anyone, POOL included.
+	if got := act(gm, toPool, "accept"); got != http.StatusOK {
+		t.Errorf("GM accept to POOL = %d, want 200", got)
+	}
+	if got := act(gm, toOther, "cancel"); got != http.StatusOK {
+		t.Errorf("GM cancel for a player = %d, want 200", got)
+	}
+}
+
+// A roster lets-roll can't produce fails closed: nothing is offered or resolved.
+func TestTrade_RosterFailureFailsClosed(t *testing.T) {
+	for _, c := range []struct{ roster, want int }{
+		{http.StatusInternalServerError, http.StatusBadGateway},
+		{http.StatusNotFound, http.StatusForbidden},
+	} {
+		gm, player := playerAndGM(t, c.roster)
+		if rec, _ := postTrade(t, player, `{"from":"CHARACTER#1","to":"CHARACTER#2","coins":{"gp":1}}`); rec.Code != c.want {
+			t.Errorf("roster %d: offer = %d, want %d", c.roster, rec.Code, c.want)
+		}
+		_, toMe := postTrade(t, gm, `{"from":"CHARACTER#2","to":"CHARACTER#1","coins":{"gp":1}}`)
+		_, fromMe := postTrade(t, gm, `{"from":"CHARACTER#1","to":"CHARACTER#2","coins":{"gp":1}}`)
+		for _, a := range []struct{ id, verb string }{{toMe.ID, "accept"}, {toMe.ID, "decline"}, {fromMe.ID, "cancel"}} {
+			if rec := do(t, player, http.MethodPost, tradesPath+"/"+a.id+"/"+a.verb, ""); rec.Code != c.want {
+				t.Errorf("roster %d: %s = %d, want %d", c.roster, a.verb, rec.Code, c.want)
+			}
+		}
 	}
 }
 
