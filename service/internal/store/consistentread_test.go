@@ -28,15 +28,26 @@ func TestEveryReadIsConsistent(t *testing.T) {
 		seen++
 		for _, e := range lit.Elts {
 			if kv, ok := e.(*ast.KeyValueExpr); ok {
-				if id, ok := kv.Key.(*ast.Ident); ok && id.Name == "ConsistentRead" {
+				if id, ok := kv.Key.(*ast.Ident); ok && id.Name == "ConsistentRead" && isBoolTrue(kv.Value) {
 					return true
 				}
 			}
 		}
-		t.Errorf("%s literal without ConsistentRead", sel.Sel.Name)
+		t.Errorf("%s literal without ConsistentRead: aws.Bool(true)", sel.Sel.Name)
 		return true
 	})
 	if seen < 9 { // 8 GetItem + 1 Query today; guards against the parse finding nothing
 		t.Fatalf("found %d read inputs, want >= 9", seen)
 	}
+}
+
+// isBoolTrue reports whether e is aws.Bool(true).
+func isBoolTrue(e ast.Expr) bool {
+	call, ok := e.(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 {
+		return false
+	}
+	fn, ok := call.Fun.(*ast.SelectorExpr)
+	arg, ok2 := call.Args[0].(*ast.Ident)
+	return ok && ok2 && fn.Sel.Name == "Bool" && arg.Name == "true"
 }
