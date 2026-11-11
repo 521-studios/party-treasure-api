@@ -453,6 +453,34 @@ func TestVerify_RejectsOversizedJWKS(t *testing.T) {
 	}
 }
 
+type countingTransport struct{ n atomic.Int32 }
+
+func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.n.Add(1)
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func TestVerify_CallerClientKeepsTransportAndCap(t *testing.T) {
+	tp := newTestProvider(t)
+	defer tp.close()
+	tp.padDiscovery = true
+	ct := &countingTransport{}
+	v, err := NewVerifier(context.Background(), Config{
+		Issuer:     tp.issuer,
+		Audience:   tp.audience,
+		HTTPClient: &http.Client{Transport: ct},
+	})
+	if err != nil {
+		t.Fatalf("NewVerifier: %v", err)
+	}
+	if _, err := v.Verify(context.Background(), tp.mint(t, nil)); err == nil {
+		t.Fatal("Verify must fail closed on an oversized discovery body with a caller client")
+	}
+	if ct.n.Load() == 0 {
+		t.Fatal("caller's transport was bypassed")
+	}
+}
+
 // TestLiveProvider_JWKSLoads proves the seam against the REAL lets-roll OIDC
 // provider: discovery + JWKS actually fetch and parse. Opt-in (needs network)
 // via OIDC_ISSUER, so CI stays hermetic; run locally with e.g.
