@@ -192,6 +192,7 @@ func maskedUnidentified() Item {
 	return Item{
 		ID:         "i1",
 		Ref:        ContentRef{GameID: "Weapons:flaming-longsword"},
+		Variant:    "Striking (Greater)",
 		Name:       "Flaming Longsword",
 		Qty:        1,
 		Masked:     true,
@@ -216,6 +217,9 @@ func TestMaskItemFor_NonGMMaskedUnidentifiedIsStripped(t *testing.T) {
 	got := MaskItemFor(in, false)
 	if !got.Ref.isEmpty() {
 		t.Fatalf("ref not blanked for non-GM: %+v", got.Ref)
+	}
+	if got.Variant != "" {
+		t.Fatalf("variant not blanked for non-GM: %q", got.Variant)
 	}
 	if got.Name != in.MaskLabel {
 		t.Fatalf("name = %q, want mask label %q", got.Name, in.MaskLabel)

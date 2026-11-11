@@ -229,6 +229,7 @@ func (h *handler) createRelease(w http.ResponseWriter, r *http.Request) {
 		it := model.Item{
 			ID:          ulid.New(),
 			Ref:         ii.Ref,
+			Variant:     ii.Variant,
 			Name:        ii.Name,
 			Qty:         ii.Qty,
 			Masked:      ii.Masked,
