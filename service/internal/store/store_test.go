@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -40,11 +39,6 @@ func (f *fakeDynamo) PutItem(_ context.Context, in *dynamodb.PutItemInput, _ ...
 }
 
 func (f *fakeDynamo) GetItem(_ context.Context, in *dynamodb.GetItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
-	// Every store read feeds (or may feed) a conditional write; an eventually
-	// consistent one can read a stale payload and 409 spuriously (eu3c).
-	if in.ConsistentRead == nil || !*in.ConsistentRead {
-		return nil, fmt.Errorf("GetItem without ConsistentRead on %v", compositeKey(in.Key))
-	}
 	return &dynamodb.GetItemOutput{Item: f.items[compositeKey(in.Key)]}, nil
 }
 

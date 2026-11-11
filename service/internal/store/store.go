@@ -107,6 +107,7 @@ func (s *Store) queryPrefix(ctx context.Context, gameID, prefix string) ([]map[s
 	for {
 		out, err := s.db.Query(ctx, &dynamodb.QueryInput{
 			TableName:              aws.String(s.table),
+			ConsistentRead:         aws.Bool(true),
 			KeyConditionExpression: aws.String("pk = :pk AND begins_with(sk, :sk)"),
 			ExpressionAttributeValues: map[string]types.AttributeValue{
 				":pk": &types.AttributeValueMemberS{Value: partyPK(gameID)},
