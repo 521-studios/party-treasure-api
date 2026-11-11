@@ -570,3 +570,23 @@ func TestTradeInputCap(t *testing.T) {
 		t.Fatalf("trade of %d items accepted", MaxTradeItems+1)
 	}
 }
+
+func TestPartySaleCreditAndUpdate(t *testing.T) {
+	if got := DefaultParty("g").SaleCredit("CHARACTER#1"); got != "CHARACTER#1" {
+		t.Fatalf("default credit = %q, want the owner", got)
+	}
+	if got := (Party{}).Effective().SaleCredit("CHARACTER#1"); got != "CHARACTER#1" {
+		t.Fatalf("a row saved before sale_proceeds existed credits %q, want the owner", got)
+	}
+	pool := ProceedsPool
+	p, err := ApplyPartyUpdate(DefaultParty("g"), PartyUpdate{SaleProceeds: &pool})
+	if err != nil || p.SaleCredit("CHARACTER#1") != OwnerPool || p.DefaultSalePercent != DefaultSalePercentFallback {
+		t.Fatalf("pool update = %+v, %v", p, err)
+	}
+	for _, pct := range []int{0, 100} {
+		v := pct
+		if _, err := ApplyPartyUpdate(DefaultParty("g"), PartyUpdate{DefaultSalePercent: &v}); err != nil {
+			t.Fatalf("%d%% rejected: %v", pct, err)
+		}
+	}
+}

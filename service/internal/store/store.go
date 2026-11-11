@@ -142,9 +142,38 @@ func (s *Store) GetParty(ctx context.Context, gameID string) (model.Party, error
 	return decodePayload[model.Party](out.Item)
 }
 
-// PutParty creates or replaces a party's settings singleton.
-func (s *Store) PutParty(ctx context.Context, p model.Party) error {
-	return s.putPayload(ctx, key(p.GameID, settingsSK), p)
+// UpdateParty reads a party's settings (model.DefaultParty when none are saved),
+// passes them to apply, and writes apply's result only if the row is still the
+// one read: unchanged, or still absent. A concurrent settings edit fails with
+// ErrConflict instead of being silently overwritten. An error from apply is
+// returned unchanged, with nothing written.
+func (s *Store) UpdateParty(ctx context.Context, gameID string, apply func(model.Party) (model.Party, error)) (model.Party, error) {
+	k := key(gameID, settingsSK)
+	out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(s.table), Key: k})
+	if err != nil {
+		return model.Party{}, err
+	}
+	cur := model.DefaultParty(gameID)
+	put := &dynamodb.PutItemInput{TableName: aws.String(s.table), ConditionExpression: aws.String("attribute_not_exists(pk)")}
+	if out.Item != nil {
+		if cur, err = decodePayload[model.Party](out.Item); err != nil {
+			return model.Party{}, err
+		}
+		put.ConditionExpression = aws.String("payload = :old")
+		put.ExpressionAttributeValues = map[string]types.AttributeValue{":old": out.Item["payload"]}
+	}
+	updated, err := apply(cur.Effective())
+	if err != nil {
+		return model.Party{}, err
+	}
+	updated.GameID = gameID
+	if put.Item, err = withPayload(key(gameID, settingsSK), updated); err != nil {
+		return model.Party{}, err
+	}
+	if _, err := s.db.PutItem(ctx, put); err != nil {
+		return model.Party{}, conflictOr(err)
+	}
+	return updated, nil
 }
 
 // --- Items ---

@@ -63,13 +63,67 @@ const OwnerPool = "POOL"
 
 // DefaultSalePercentFallback is the sale percent applied to normal items when a
 // party has saved no settings. 50% mirrors PF2e's standard "sell at half".
-// ponytail: a flat constant until a settings endpoint (later slice) makes it configurable.
 const DefaultSalePercentFallback = 50
+
+// Who a sale credits: the sold item's owner (the default) or the party pool.
+const (
+	ProceedsOwner = "owner"
+	ProceedsPool  = "pool"
+)
 
 // Party is the per-campaign settings singleton (PK PARTY#<game_id>, SK SETTINGS).
 type Party struct {
 	GameID             string `json:"game_id"`
 	DefaultSalePercent int    `json:"default_sale_percent"`
+	SaleProceeds       string `json:"sale_proceeds,omitempty"` // "" (stored before 54w6.3) means owner
+}
+
+// DefaultParty is a party's settings before its GM saves any.
+func DefaultParty(gameID string) Party {
+	return Party{GameID: gameID, DefaultSalePercent: DefaultSalePercentFallback, SaleProceeds: ProceedsOwner}
+}
+
+// Effective fills fields a stored row predates with their defaults.
+func (p Party) Effective() Party {
+	if p.SaleProceeds == "" {
+		p.SaleProceeds = ProceedsOwner
+	}
+	return p
+}
+
+// SaleCredit is who a sale of an item held by owner credits.
+func (p Party) SaleCredit(owner string) string {
+	if p.SaleProceeds == ProceedsPool {
+		return OwnerPool
+	}
+	return owner
+}
+
+// PartyUpdate is the PATCH /settings body: only the fields to change.
+type PartyUpdate struct {
+	DefaultSalePercent *int    `json:"default_sale_percent,omitempty"`
+	SaleProceeds       *string `json:"sale_proceeds,omitempty"`
+}
+
+// ApplyPartyUpdate validates up and returns p with it applied. Pure.
+func ApplyPartyUpdate(p Party, up PartyUpdate) (Party, error) {
+	if up.DefaultSalePercent == nil && up.SaleProceeds == nil {
+		return Party{}, fmt.Errorf("nothing to update")
+	}
+	out := p.Effective()
+	if v := up.DefaultSalePercent; v != nil {
+		if *v < 0 || *v > 100 {
+			return Party{}, fmt.Errorf("default_sale_percent must be 0..100")
+		}
+		out.DefaultSalePercent = *v
+	}
+	if v := up.SaleProceeds; v != nil {
+		if *v != ProceedsOwner && *v != ProceedsPool {
+			return Party{}, fmt.Errorf("sale_proceeds must be %q or %q", ProceedsOwner, ProceedsPool)
+		}
+		out.SaleProceeds = *v
+	}
+	return out, nil
 }
 
 // ItemEvent is one append-only entry in an Item's History: when it happened, what
@@ -616,9 +670,9 @@ func (in *SellInput) Validate() error {
 }
 
 // ApplySale returns the sold item and the sale ledger entry for it. The coins go
-// to the item's owner: the pool for pool loot, the character for an assigned
-// item. It is pure and never mutates it.
-func ApplySale(it Item, in SellInput, now time.Time) (Item, LedgerEntry, error) {
+// to creditTo: the item's owner by default, or the pool when the party says so
+// (Party.SaleCredit). It is pure and never mutates it.
+func ApplySale(it Item, in SellInput, now time.Time, creditTo string) (Item, LedgerEntry, error) {
 	if it.Status == StatusSold {
 		return Item{}, LedgerEntry{}, ErrAlreadySold
 	}
@@ -630,7 +684,7 @@ func ApplySale(it Item, in SellInput, now time.Time) (Item, LedgerEntry, error) 
 		ID:          in.ClientULID,
 		Kind:        LedgerSale,
 		Coins:       in.Coins,
-		Allocations: []Allocation{{Owner: it.Owner, Coins: in.Coins}},
+		Allocations: []Allocation{{Owner: creditTo, Coins: in.Coins}},
 		Note:        in.Note,
 		At:          now,
 		ItemIDs:     []string{it.ID},
