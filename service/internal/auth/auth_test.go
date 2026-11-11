@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -32,7 +33,12 @@ type testProvider struct {
 	down        atomic.Bool   // discovery 503s while set
 	stall       chan struct{} // if non-nil, discovery blocks until closed
 	discoveries atomic.Int32  // discovery requests served
+
+	padDiscovery, padJWKS bool // pad that body past maxBody (set before first fetch)
 }
+
+// overCap is a JSON string field long enough to push a body past maxBody.
+var overCap = `"pad":"` + strings.Repeat("x", maxBody) + `",`
 
 func newTestProvider(t *testing.T) *testProvider {
 	t.Helper()
@@ -68,17 +74,28 @@ func newTestProvider(t *testing.T) *testProvider {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]string{
+		body, _ := json.Marshal(map[string]string{
 			"issuer":   tp.issuer,
 			"jwks_uri": tp.issuer + "/oauth/discovery/keys",
 		})
+		_, _ = w.Write(padJSON(body, tp.padDiscovery))
 	})
 	mux.HandleFunc("/oauth/discovery/keys", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(pubSet)
+		body, _ := json.Marshal(pubSet)
+		_, _ = w.Write(padJSON(body, tp.padJWKS))
 	})
 	tp.server = httptest.NewServer(mux)
 	tp.issuer = tp.server.URL
 	return tp
+}
+
+// padJSON prepends the overCap field to a JSON object when pad is set; the
+// padded body is still valid JSON, so only the size cap can reject it.
+func padJSON(obj []byte, pad bool) []byte {
+	if !pad {
+		return obj
+	}
+	return append([]byte("{"+overCap), obj[1:]...)
 }
 
 func (tp *testProvider) close() { tp.server.Close() }
@@ -413,6 +430,26 @@ func TestNewVerifier_JWKSURLSkipsDiscovery(t *testing.T) {
 	}
 	if n := tp.discoveries.Load(); n != 0 {
 		t.Fatalf("discovery ran %d times with JWKSURL set, want 0", n)
+	}
+}
+
+func TestVerify_RejectsOversizedDiscovery(t *testing.T) {
+	tp := newTestProvider(t)
+	defer tp.close()
+	tp.padDiscovery = true
+	v := tp.verifier(t)
+	if _, err := v.Verify(context.Background(), tp.mint(t, nil)); err == nil {
+		t.Fatal("Verify must fail closed when the discovery body exceeds maxBody")
+	}
+}
+
+func TestVerify_RejectsOversizedJWKS(t *testing.T) {
+	tp := newTestProvider(t)
+	defer tp.close()
+	tp.padJWKS = true
+	v := tp.verifier(t)
+	if _, err := v.Verify(context.Background(), tp.mint(t, nil)); err == nil {
+		t.Fatal("Verify must fail closed when the JWKS body exceeds maxBody")
 	}
 }
 
