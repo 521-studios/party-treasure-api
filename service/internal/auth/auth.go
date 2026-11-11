@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -77,10 +78,7 @@ func NewVerifier(ctx context.Context, cfg Config) (*Verifier, error) {
 	if cfg.Audience == "" {
 		slog.Warn("auth: no Audience configured — access tokens for any client will be accepted")
 	}
-	httpClient := cfg.HTTPClient
-	if httpClient == nil {
-		httpClient = http.DefaultClient
-	}
+	httpClient := capBodies(cfg.HTTPClient)
 	// The JWKS cache's background refresh goroutine lives for the ctx passed to
 	// NewCache. Callers hand us a short startup-timeout ctx, which would kill that
 	// goroutine ~30s after boot and freeze key rotation — so detach it (keep
@@ -115,6 +113,39 @@ func NewVerifier(ctx context.Context, cfg Config) (*Verifier, error) {
 	}
 
 	return v, nil
+}
+
+// maxBody caps the discovery and JWKS response bodies. Both are read through
+// the Verifier's client (jwx reads JWKS with io.ReadAll), so the cap lives on
+// its transport. A truncated body fails to decode, so oversize fails closed.
+const maxBody = 1 << 20
+
+// capBodies returns a copy of c (nil = http.DefaultClient) whose responses
+// yield at most maxBody bytes.
+func capBodies(c *http.Client) *http.Client {
+	if c == nil {
+		c = http.DefaultClient
+	}
+	cc := *c
+	rt := cc.Transport
+	if rt == nil {
+		rt = http.DefaultTransport
+	}
+	cc.Transport = cappedTransport{rt}
+	return &cc
+}
+
+type cappedTransport struct{ rt http.RoundTripper }
+
+func (t cappedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.rt.RoundTrip(r)
+	if err == nil {
+		resp.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.LimitReader(resp.Body, maxBody), resp.Body}
+	}
+	return resp, err
 }
 
 // register adds jwksURL to the cache and records it. The caller holds v.sem
