@@ -41,32 +41,51 @@ type Game struct {
 // FetchGame calls GET /api/v1/games/:id as the user (forwarding their bearer).
 // 404/403 collapse to ErrForbidden — the caller has no business with this game.
 func (c *Client) FetchGame(ctx context.Context, bearer, gameID string) (Game, error) {
-	url := fmt.Sprintf("%s/api/v1/games/%s", c.baseURL, gameID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	var g Game
+	err := c.get(ctx, bearer, "/api/v1/games/"+gameID, "game", &g)
+	return g, err
+}
+
+// Member is one entry of lets-roll's party roster: a character and the user who
+// owns it (lets-roll is the system of record for who plays which character).
+type Member struct {
+	UserID      int `json:"user_id"`
+	CharacterID int `json:"character_id"`
+}
+
+// FetchMembers calls GET /api/v1/games/:id/members as the user. Errors as FetchGame.
+func (c *Client) FetchMembers(ctx context.Context, bearer, gameID string) ([]Member, error) {
+	var m []Member
+	err := c.get(ctx, bearer, "/api/v1/games/"+gameID+"/members", "members", &m)
+	return m, err
+}
+
+// get GETs path as the user and decodes a 200 into out. 401/403/404 → ErrForbidden.
+func (c *Client) get(ctx context.Context, bearer, path, what string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
 	if err != nil {
-		return Game{}, err
+		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+bearer)
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return Game{}, fmt.Errorf("letsroll: fetch game: %w", err)
+		return fmt.Errorf("letsroll: fetch %s: %w", what, err)
 	}
 	defer resp.Body.Close()
 
 	switch resp.StatusCode {
 	case http.StatusOK:
-		var g Game
-		if err := json.NewDecoder(resp.Body).Decode(&g); err != nil {
-			return Game{}, fmt.Errorf("letsroll: decode game: %w", err)
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			return fmt.Errorf("letsroll: decode %s: %w", what, err)
 		}
-		return g, nil
+		return nil
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
 		// Our verifier already accepted this bearer, so a 401 here means
 		// lets-roll itself rejected it — from the caller's view, no access.
-		return Game{}, ErrForbidden
+		return ErrForbidden
 	default:
-		return Game{}, fmt.Errorf("letsroll: unexpected status %d fetching game", resp.StatusCode)
+		return fmt.Errorf("letsroll: unexpected status %d fetching %s", resp.StatusCode, what)
 	}
 }

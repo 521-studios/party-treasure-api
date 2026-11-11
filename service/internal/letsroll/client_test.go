@@ -58,3 +58,25 @@ func TestFetchGame_UnexpectedStatusErrors(t *testing.T) {
 		t.Fatalf("err = %v, want a non-forbidden error", err)
 	}
 }
+
+func TestFetchMembers_ForwardsBearerAndParsesRoster(t *testing.T) {
+	var gotAuth, gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth, gotPath = r.Header.Get("Authorization"), r.URL.Path
+		// lets-roll's shape: integer ids; user_id null for an unowned character.
+		_, _ = w.Write([]byte(`[{"user_id":7,"username":"ann","character_id":1,"character_name":"Ezren"},` +
+			`{"user_id":null,"username":null,"character_id":2,"character_name":"NPC"}]`))
+	}))
+	defer srv.Close()
+
+	m, err := New(srv.URL).FetchMembers(context.Background(), "tok", "3")
+	if err != nil {
+		t.Fatalf("FetchMembers: %v", err)
+	}
+	if gotAuth != "Bearer tok" || gotPath != "/api/v1/games/3/members" {
+		t.Fatalf("auth=%q path=%q", gotAuth, gotPath)
+	}
+	if len(m) != 2 || m[0] != (Member{UserID: 7, CharacterID: 1}) || m[1] != (Member{UserID: 0, CharacterID: 2}) {
+		t.Fatalf("members = %+v", m)
+	}
+}

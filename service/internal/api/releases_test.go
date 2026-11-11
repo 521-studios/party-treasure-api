@@ -100,7 +100,8 @@ func partyRoutes(h *handler) http.Handler {
 	r := chi.NewRouter()
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			next.ServeHTTP(w, req.WithContext(auth.WithRawToken(req.Context(), "user-bearer")))
+			ctx := auth.WithSubject(auth.WithRawToken(req.Context(), "user-bearer"), testSub)
+			next.ServeHTTP(w, req.WithContext(ctx))
 		})
 	})
 	r.Route("/api/party/parties/{gameID}", func(r chi.Router) {
@@ -123,10 +124,30 @@ func partyRoutes(h *handler) http.Handler {
 // gmServer returns a lets-roll stub reporting the given GM status, or a raw status
 // code when statusCode != 0.
 func gmServer(t *testing.T, amGM bool, statusCode int) *httptest.Server {
+	return rosterServer(t, amGM, statusCode, 0)
+}
+
+// testRoster is lets-roll's roster in tests: the caller (testSub, seeded by
+// partyRoutes) plays CHARACTER#1; another user plays CHARACTER#2.
+var testRoster = []letsroll.Member{{UserID: 7, CharacterID: 1}, {UserID: 8, CharacterID: 2}}
+
+const testSub = "7"
+
+// rosterServer stubs lets-roll: /members answers rosterStatus (0 = testRoster),
+// everything else answers statusCode (0 = the game, with amGM).
+func rosterServer(t *testing.T, amGM bool, statusCode, rosterStatus int) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if statusCode != 0 {
-			w.WriteHeader(statusCode)
+		code := statusCode
+		if strings.HasSuffix(r.URL.Path, "/members") {
+			code = rosterStatus
+		}
+		if code != 0 {
+			w.WriteHeader(code)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/members") {
+			_ = json.NewEncoder(w).Encode(testRoster)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(letsroll.Game{ID: 1, Name: "Camp", AmGM: amGM})

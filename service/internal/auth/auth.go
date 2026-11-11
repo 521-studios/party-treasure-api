@@ -269,6 +269,11 @@ func RawToken(ctx context.Context) string {
 	return s
 }
 
+// WithSubject seeds the verified subject the middleware sets (for tests).
+func WithSubject(ctx context.Context, sub string) context.Context {
+	return context.WithValue(ctx, subjectKey, sub)
+}
+
 // WithRawToken seeds the bearer string the middleware sets. Exported so
 // downstream packages (and their tests) can construct an authorized context.
 func WithRawToken(ctx context.Context, raw string) context.Context {
