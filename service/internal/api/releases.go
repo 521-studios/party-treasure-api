@@ -337,12 +337,12 @@ func (h *handler) getTreasure(w http.ResponseWriter, r *http.Request) {
 	gameID := chi.URLParam(r, "gameID")
 	items, err := h.cfg.Store.ListItems(r.Context(), gameID)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, errBody("could not list items"))
+		internalError(w, r, "could not list items", err)
 		return
 	}
 	ledger, err := h.cfg.Store.ListLedger(r.Context(), gameID)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, errBody("could not list ledger"))
+		internalError(w, r, "could not list ledger", err)
 		return
 	}
 	gm := isGM(r.Context())
