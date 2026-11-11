@@ -80,3 +80,7 @@ Suggested improvements:
 For findings worth posting as line comments, prefix with `type:` and the highest-severity concern. Skip types with all scores ≥7 and no concerns.
 
 You are advisory only — do not modify code directly.
+
+
+## Scratch copies only
+Destructive or proof checks (mutations, `.reviewers/bin/mutant.sh`, anything that writes files) run in a scratch copy, never the real checkout. Give the copy its own `git init` when a tool calls `git rev-parse`. Never edit, stage, revert or clean the working tree.

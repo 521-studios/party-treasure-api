@@ -91,3 +91,7 @@ This reviewer applies to:
 - Brief reason (optional, only if not obvious).
 
 **Severity:** P3 for everything; never blocks merge.
+
+
+## Scratch copies only
+Destructive or proof checks (mutations, `.reviewers/bin/mutant.sh`, anything that writes files) run in a scratch copy, never the real checkout. Give the copy its own `git init` when a tool calls `git rev-parse`. Never edit, stage, revert or clean the working tree.

@@ -67,3 +67,7 @@ Review Go code for **resource leaks** in long-running services (daemons, servers
 4. Cross-check with concurrency-reviewer for goroutine lifetimes — a leaked goroutine often holds open fds and channels.
 
 **Fix suggestions for shared state:** default to channel-owned state, not a mutex or other lock (this repo treats locks as an exception that needs a stated reason). Suggest channel-owned state (one goroutine owns it; channels are its interface) or making the state request-scoped.
+
+
+## Scratch copies only
+Destructive or proof checks (mutations, `.reviewers/bin/mutant.sh`, anything that writes files) run in a scratch copy, never the real checkout. Give the copy its own `git init` when a tool calls `git rev-parse`. Never edit, stage, revert or clean the working tree.

@@ -76,3 +76,7 @@ Review Go code that shells out to **external CLIs** (`git`, `gh`, `docker`, `kub
 1. For each `exec.Command`/`exec.CommandContext`: check timeout, `cmd.Dir`, error differentiation, stderr capture.
 2. For each output-parsing site: verify error handling for empty output, unexpected format, missing fields.
 3. For each binary invoked: verify its presence is checked at startup or first use, not assumed.
+
+
+## Scratch copies only
+Destructive or proof checks (mutations, `.reviewers/bin/mutant.sh`, anything that writes files) run in a scratch copy, never the real checkout. Give the copy its own `git init` when a tool calls `git rev-parse`. Never edit, stage, revert or clean the working tree.

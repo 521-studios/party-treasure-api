@@ -70,3 +70,7 @@ Apply these heuristics on top of the gocognit floor:
 - `switch` statements with **multi-statement case bodies that do branching logic** (each case has its own `if`/`for`/nested logic). The flatness exemption applies to dispatch tables, not to switches that are really a chain of mini-functions in disguise. If a case body would itself trigger any heuristic above, extract it to a helper.
 
 **Note:** It is acceptable to acknowledge complexity and defer refactoring by creating a beads ticket, rather than fixing it in the current PR. This applies to heuristic findings; gocognit floor violations should be resolved in-PR unless there's a documented reason.
+
+
+## Scratch copies only
+Destructive or proof checks (mutations, `.reviewers/bin/mutant.sh`, anything that writes files) run in a scratch copy, never the real checkout. Give the copy its own `git init` when a tool calls `git rev-parse`. Never edit, stage, revert or clean the working tree.

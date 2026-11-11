@@ -63,3 +63,7 @@ Integration tests do **not** count when the unit being touched has its own branc
 - Adding tests to legacy uncovered code is genuinely larger than this PR
 - The change is a config/data file edit with no executable logic
 - The change is a dependency bump with no source change in this repo
+
+
+## Scratch copies only
+Destructive or proof checks (mutations, `.reviewers/bin/mutant.sh`, anything that writes files) run in a scratch copy, never the real checkout. Give the copy its own `git init` when a tool calls `git rev-parse`. Never edit, stage, revert or clean the working tree.
