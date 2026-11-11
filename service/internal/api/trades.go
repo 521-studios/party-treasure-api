@@ -42,7 +42,7 @@ func (h *handler) createTrade(w http.ResponseWriter, r *http.Request) {
 	id := in.ClientULID
 	if id != "" {
 		if prior, found, err := h.cfg.Store.GetTrade(r.Context(), gameID, id); err != nil {
-			writeJSON(w, http.StatusInternalServerError, errBody("could not check for a prior trade"))
+			internalError(w, r, "could not check for a prior trade", err)
 			return
 		} else if found {
 			writeJSON(w, http.StatusOK, prior)
@@ -53,7 +53,10 @@ func (h *handler) createTrade(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Offer-time validation: every item exists and is owned by `from`.
-	if code, err := h.checkItemsOwnedBy(r.Context(), gameID, in.ItemIDs, in.From); err != nil {
+	if code, err := h.checkItemsOwnedBy(r.Context(), gameID, in.ItemIDs, in.From); code == http.StatusInternalServerError {
+		internalError(w, r, "could not load the offered items", err)
+		return
+	} else if err != nil {
 		writeJSON(w, code, errBody(err.Error()))
 		return
 	}
@@ -81,7 +84,7 @@ func (h *handler) createTrade(w http.ResponseWriter, r *http.Request) {
 		CreatedAt: time.Now().UTC(),
 	}
 	if err := h.cfg.Store.PutTrade(r.Context(), gameID, trade); err != nil {
-		writeJSON(w, http.StatusInternalServerError, errBody("could not save the trade"))
+		internalError(w, r, "could not save the trade", err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, trade)
@@ -221,7 +224,7 @@ func (h *handler) listTrades(w http.ResponseWriter, r *http.Request) {
 	gameID := chi.URLParam(r, "gameID")
 	trades, err := h.cfg.Store.ListTrades(r.Context(), gameID)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, errBody("could not list trades"))
+		internalError(w, r, "could not list trades", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, trades)
@@ -237,7 +240,7 @@ func (h *handler) checkItemsOwnedBy(ctx context.Context, gameID string, itemIDs 
 			return http.StatusNotFound, fmt.Errorf("item %s not found", id)
 		}
 		if err != nil {
-			return http.StatusInternalServerError, fmt.Errorf("could not load item %s", id)
+			return http.StatusInternalServerError, fmt.Errorf("load item %s: %w", id, err)
 		}
 		if it.Owner != owner {
 			return http.StatusBadRequest, fmt.Errorf("item %s is not owned by %s", id, owner)
