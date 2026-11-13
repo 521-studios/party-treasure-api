@@ -29,7 +29,7 @@ func getSettings(t *testing.T, h *handler) model.Party {
 
 func TestSettings_DefaultsBeforeAnySave(t *testing.T) {
 	gm, _ := newHandler(t, true, 0)
-	if got := getSettings(t, gm); got != (model.Party{GameID: "g1", DefaultSalePercent: 50, SaleProceeds: model.ProceedsOwner}) {
+	if got := getSettings(t, gm); got != (model.Party{GameID: "g1", DefaultSalePercent: 50, SaleProceeds: model.ProceedsOwner, CoinRule: model.CoinFungible}) {
 		t.Fatalf("defaults = %+v", got)
 	}
 }
@@ -60,6 +60,7 @@ func TestSettings_PatchRejectsBadBodies(t *testing.T) {
 		"over 100":      `{"default_sale_percent":101}`,
 		"negative":      `{"default_sale_percent":-1}`,
 		"bad proceeds":  `{"sale_proceeds":"bank"}`,
+		"bad coin rule": `{"coin_rule":"barter"}`,
 		"unknown field": `{"currency":"gp"}`,
 	} {
 		if rec := do(t, router, http.MethodPatch, settingsPath, body); rec.Code != http.StatusBadRequest {
@@ -145,8 +146,8 @@ func TestSettings_RowSavedBeforeSaleProceedsReadsAsOwner(t *testing.T) {
 		"payload": &types.AttributeValueMemberS{Value: `{"game_id":"g1","default_sale_percent":40}`},
 	}
 	mem.items[ck(row)] = row
-	if got := getSettings(t, gm); got.SaleProceeds != model.ProceedsOwner || got.DefaultSalePercent != 40 {
-		t.Fatalf("legacy row = %+v, want 40%% and owner", got)
+	if got := getSettings(t, gm); got.SaleProceeds != model.ProceedsOwner || got.DefaultSalePercent != 40 || got.CoinRule != model.CoinFungible {
+		t.Fatalf("legacy row = %+v, want 40%%, owner and fungible", got)
 	}
 	router := partyRoutes(gm)
 	id := seedItem(t, gm)

@@ -279,6 +279,29 @@ func TestTrade_AcceptNonOfferedIs409(t *testing.T) {
 	}
 }
 
+// The coin rule: fungible (default) covers by total value, so 18 gp pays 5 sp;
+// exact change needs the sp themselves.
+func TestTrade_CoinRuleDecidesCoverage(t *testing.T) {
+	h, _ := newHandler(t, true, 0)
+	router := partyRoutes(h)
+	releaseOne(t, router, "R1", `{"gp":18}`)
+	offer := `{"from":"POOL","to":"CHARACTER#1","coins":{"sp":5}}`
+	if rec := do(t, router, http.MethodPost, tradesPath, offer); rec.Code != http.StatusCreated {
+		t.Fatalf("fungible offer of 5 sp from 18 gp = %d, want 201; body=%s", rec.Code, rec.Body)
+	}
+	if rec := do(t, router, http.MethodPatch, settingsPath, `{"coin_rule":"exact"}`); rec.Code != http.StatusOK {
+		t.Fatalf("set exact = %d; body=%s", rec.Code, rec.Body)
+	}
+	if rec := do(t, router, http.MethodPost, tradesPath, offer); rec.Code != http.StatusBadRequest {
+		t.Fatalf("exact-change offer of 5 sp from 18 gp = %d, want 400; body=%s", rec.Code, rec.Body)
+	}
+	// The fungible-era offer can't be accepted under exact change either.
+	trades, _ := h.cfg.Store.ListTrades(context.Background(), "g1")
+	if rec := do(t, router, http.MethodPost, tradesPath+"/"+trades[0].ID+"/accept", ""); rec.Code != http.StatusConflict {
+		t.Fatalf("accept under exact = %d, want 409; body=%s", rec.Code, rec.Body)
+	}
+}
+
 func TestTrade_AcceptFundsDriftIs409(t *testing.T) {
 	h, _ := newHandler(t, true, 0)
 	router := partyRoutes(h)

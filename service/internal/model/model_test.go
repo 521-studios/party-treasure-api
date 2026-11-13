@@ -594,3 +594,28 @@ func TestPartySaleCreditAndUpdate(t *testing.T) {
 		}
 	}
 }
+
+func TestPartyCovers(t *testing.T) {
+	bal := Currency{GP: 18, SP: -10} // 17 gp of value, no sp on hand
+	fungible, exact := DefaultParty("g"), DefaultParty("g")
+	exact.CoinRule = CoinExact
+	for _, c := range []struct {
+		p     Party
+		coins Currency
+		want  bool
+	}{
+		{fungible, Currency{SP: 5}, true},
+		{fungible, Currency{GP: 17}, true},
+		{fungible, Currency{GP: 17, CP: 1}, false},
+		{Party{}, Currency{SP: 5}, true}, // a row saved before coin_rule: fungible
+		{exact, Currency{SP: 5}, false},
+		{exact, Currency{GP: 18}, true},
+	} {
+		if got := c.p.Covers(bal, c.coins); got != c.want {
+			t.Errorf("%q covers %+v = %v, want %v", c.p.CoinRule, c.coins, got, c.want)
+		}
+	}
+	if _, err := ApplyPartyUpdate(fungible, PartyUpdate{CoinRule: ptr("barter")}); err == nil {
+		t.Error("coin_rule barter accepted")
+	}
+}
