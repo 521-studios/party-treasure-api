@@ -309,11 +309,16 @@ func (h *handler) checkItemsOwnedBy(ctx context.Context, gameID string, itemIDs 
 	return http.StatusOK, nil
 }
 
-// fromCanCover reports whether owner's current ledger balance covers coins.
+// fromCanCover reports whether owner's current ledger balance covers coins under
+// the party's coin rule (fungible by default; exact change per denomination).
 func (h *handler) fromCanCover(ctx context.Context, gameID, owner string, coins model.Currency) (bool, error) {
 	ledger, err := h.cfg.Store.ListLedger(ctx, gameID)
 	if err != nil {
 		return false, fmt.Errorf("load the ledger: %w", err)
 	}
-	return model.CanCover(model.Balances(ledger)[owner], coins), nil
+	party, err := h.partySettings(ctx, gameID)
+	if err != nil {
+		return false, err
+	}
+	return party.Covers(model.Balances(ledger)[owner], coins), nil
 }

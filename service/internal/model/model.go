@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -71,16 +72,24 @@ const (
 	ProceedsPool  = "pool"
 )
 
+// How a balance covers a payment (Party.CoinRule): by total copper value, making
+// change as needed (fungible), or each denomination on its own (exact).
+const (
+	CoinFungible = "fungible"
+	CoinExact    = "exact"
+)
+
 // Party is the per-campaign settings singleton (PK PARTY#<game_id>, SK SETTINGS).
 type Party struct {
 	GameID             string `json:"game_id"`
 	DefaultSalePercent int    `json:"default_sale_percent"`
 	SaleProceeds       string `json:"sale_proceeds,omitempty"` // "" (stored before 54w6.3) means owner
+	CoinRule           string `json:"coin_rule,omitempty"`     // "" (stored before d1x2) means fungible
 }
 
 // DefaultParty is a party's settings before its GM saves any.
 func DefaultParty(gameID string) Party {
-	return Party{GameID: gameID, DefaultSalePercent: DefaultSalePercentFallback, SaleProceeds: ProceedsOwner}
+	return Party{GameID: gameID, DefaultSalePercent: DefaultSalePercentFallback, SaleProceeds: ProceedsOwner, CoinRule: CoinFungible}
 }
 
 // Effective fills fields a stored row predates with their defaults.
@@ -88,7 +97,35 @@ func (p Party) Effective() Party {
 	if p.SaleProceeds == "" {
 		p.SaleProceeds = ProceedsOwner
 	}
+	if p.CoinRule == "" {
+		p.CoinRule = CoinFungible
+	}
 	return p
+}
+
+// Covers reports whether balance can pay coins under the party's coin rule.
+func (p Party) Covers(balance, coins Currency) bool {
+	if p.Effective().CoinRule == CoinExact {
+		return CanCover(balance, coins)
+	}
+	b, okB := copper(balance)
+	c, okC := copper(coins)
+	return okB && okC && b >= c
+}
+
+// coinCap bounds each denomination so copper's four terms can't overflow int64
+// (each term ≤ MaxInt64/4). Coin amounts aren't capped on input, so a huge offer
+// must not wrap negative and pass as covered.
+const coinCap = math.MaxInt64 / 4000
+
+// copper is c's total value in cp; ok is false when a denomination is out of range.
+func copper(c Currency) (int, bool) {
+	for _, v := range []int{c.CP, c.SP, c.GP, c.PP} {
+		if v > coinCap || v < -coinCap {
+			return 0, false
+		}
+	}
+	return c.CP + 10*c.SP + 100*c.GP + 1000*c.PP, true
 }
 
 // SaleCredit is who a sale of an item held by owner credits.
@@ -103,11 +140,12 @@ func (p Party) SaleCredit(owner string) string {
 type PartyUpdate struct {
 	DefaultSalePercent *int    `json:"default_sale_percent,omitempty"`
 	SaleProceeds       *string `json:"sale_proceeds,omitempty"`
+	CoinRule           *string `json:"coin_rule,omitempty"`
 }
 
 // ApplyPartyUpdate validates up and returns p with it applied. Pure.
 func ApplyPartyUpdate(p Party, up PartyUpdate) (Party, error) {
-	if up.DefaultSalePercent == nil && up.SaleProceeds == nil {
+	if up.DefaultSalePercent == nil && up.SaleProceeds == nil && up.CoinRule == nil {
 		return Party{}, fmt.Errorf("nothing to update")
 	}
 	out := p.Effective()
@@ -122,6 +160,12 @@ func ApplyPartyUpdate(p Party, up PartyUpdate) (Party, error) {
 			return Party{}, fmt.Errorf("sale_proceeds must be %q or %q", ProceedsOwner, ProceedsPool)
 		}
 		out.SaleProceeds = *v
+	}
+	if v := up.CoinRule; v != nil {
+		if *v != CoinFungible && *v != CoinExact {
+			return Party{}, fmt.Errorf("coin_rule must be %q or %q", CoinFungible, CoinExact)
+		}
+		out.CoinRule = *v
 	}
 	return out, nil
 }
@@ -566,12 +610,14 @@ func (in *ReleaseInput) Validate() error {
 // a non-empty CHARACTER#<id>.
 func validOwner(o string) bool { return o == OwnerPool || validCharOwner(o) }
 
-// CanCover reports whether balance covers coins in every denomination (no
-// cross-denomination conversion — each denomination must independently suffice).
-// Used at accept time to confirm the sender still holds the coins they offered.
+// CanCover reports whether balance covers coins in every denomination paid (no
+// cross-denomination conversion — each must independently suffice). A denomination
+// not being paid isn't checked, so a negative sp balance doesn't block paying gp.
+// The exact-change coin rule; see Party.Covers.
 func CanCover(balance, coins Currency) bool {
-	return balance.CP >= coins.CP && balance.SP >= coins.SP &&
-		balance.GP >= coins.GP && balance.PP >= coins.PP
+	ok := func(have, pay int) bool { return pay <= 0 || have >= pay }
+	return ok(balance.CP, coins.CP) && ok(balance.SP, coins.SP) &&
+		ok(balance.GP, coins.GP) && ok(balance.PP, coins.PP)
 }
 
 // Trade status lifecycle: offered → accepted | declined | cancelled (terminal).

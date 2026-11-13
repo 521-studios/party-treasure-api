@@ -81,4 +81,9 @@ func TestCanCover(t *testing.T) {
 			}
 		})
 	}
+	// A denomination not being paid isn't checked: owing sp doesn't block paying gp.
+	owes := Currency{GP: 18, SP: -10}
+	if !CanCover(owes, Currency{GP: 18}) || CanCover(owes, Currency{SP: 1}) {
+		t.Fatal("CanCover with a negative unpaid denomination")
+	}
 }
