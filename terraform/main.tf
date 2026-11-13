@@ -124,6 +124,7 @@ resource "aws_lambda_function" "api" {
       PARTY_TABLE              = aws_dynamodb_table.party.name
       OIDC_ISSUER              = var.oidc_issuer
       OIDC_AUDIENCE            = var.oidc_audience
+      LETS_ROLL_URL            = var.lets_roll_url
       RELEASE_SERVICE_ROLE_ARN = local.encounter_role_arn
     }
   }

@@ -32,7 +32,9 @@ Trades add per-character authZ: a player acts only for characters lets-roll's
 `/games/:id/members` lists for their `sub` (the GM for anyone). `controls` in
 `internal/api/trades.go` is the one place that knows where membership comes from.
 
-Env: `OIDC_ISSUER` (required), `OIDC_AUDIENCE`, `ENV`, `PARTY_TABLE`.
+Env: `OIDC_ISSUER` (required), `OIDC_AUDIENCE`, `ENV`, `PARTY_TABLE`,
+`LETS_ROLL_URL` (lets-roll's API host; defaults to `OIDC_ISSUER`, which stops
+being lets-roll at the auth-service cut-over).
 
 ## Data model
 Single DynamoDB table keyed `PARTY#<game_id>` / (`SETTINGS` | `ITEM#<ulid>` |

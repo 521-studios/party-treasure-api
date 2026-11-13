@@ -13,8 +13,7 @@ import (
 )
 
 // BuildConfig assembles the router Config from the environment: the OIDC
-// verifier, the DynamoDB-backed store, and the lets-roll client (whose base URL
-// is the OIDC issuer — lets-roll is both the token issuer and the /api/v1 host).
+// verifier, the DynamoDB-backed store, and the lets-roll client.
 // envDefault names ENV when it's unset. Shared by the lambda and local mains.
 func BuildConfig(ctx context.Context, envDefault string) (Config, error) {
 	issuer := os.Getenv("OIDC_ISSUER")
@@ -44,11 +43,18 @@ func BuildConfig(ctx context.Context, envDefault string) (Config, error) {
 		env = envDefault
 	}
 
+	// lets-roll's API host. It's the issuer today, but not after the auth-service
+	// cut-over (auth-service.md), so it's its own setting, defaulting to the issuer.
+	lrURL := os.Getenv("LETS_ROLL_URL")
+	if lrURL == "" {
+		lrURL = issuer
+	}
+
 	return Config{
 		Auth:                  verifier,
 		Env:                   env,
 		Store:                 store.New(dynamodb.NewFromConfig(awsCfg), table),
-		LetsRoll:              letsroll.New(issuer),
+		LetsRoll:              letsroll.New(lrURL),
 		ServiceReleaseRoleARN: os.Getenv("RELEASE_SERVICE_ROLE_ARN"), // empty = service-release path disabled
 	}, nil
 }
