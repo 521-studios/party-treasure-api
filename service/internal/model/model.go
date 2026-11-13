@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -107,10 +108,25 @@ func (p Party) Covers(balance, coins Currency) bool {
 	if p.Effective().CoinRule == CoinExact {
 		return CanCover(balance, coins)
 	}
-	return copper(balance) >= copper(coins)
+	b, okB := copper(balance)
+	c, okC := copper(coins)
+	return okB && okC && b >= c
 }
 
-func copper(c Currency) int { return c.CP + 10*c.SP + 100*c.GP + 1000*c.PP }
+// coinCap bounds each denomination so copper's four terms can't overflow int64
+// (each term ≤ MaxInt64/4). Coin amounts aren't capped on input, so a huge offer
+// must not wrap negative and pass as covered.
+const coinCap = math.MaxInt64 / 4000
+
+// copper is c's total value in cp; ok is false when a denomination is out of range.
+func copper(c Currency) (int, bool) {
+	for _, v := range []int{c.CP, c.SP, c.GP, c.PP} {
+		if v > coinCap || v < -coinCap {
+			return 0, false
+		}
+	}
+	return c.CP + 10*c.SP + 100*c.GP + 1000*c.PP, true
+}
 
 // SaleCredit is who a sale of an item held by owner credits.
 func (p Party) SaleCredit(owner string) string {
