@@ -95,6 +95,7 @@ func TestMemberIs(t *testing.T) {
 		{signup, "01JF0000000000000000000000", true}, // auth-service sign-up
 		{signup, "9", true},                          // same user via a Doorkeeper token (prod)
 		{signup, "7", false},
+		{signup, "01JF0000000000000000000001", false}, // exact principal match only
 		{legacy, "7", true},
 		{migrated, "", false},
 		{unowned, "", false},

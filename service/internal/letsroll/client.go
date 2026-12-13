@@ -59,7 +59,9 @@ type Member struct {
 // Is reports whether the verified token subject is this member's user. It
 // matches the auth-service sub (principal_id: a ULID for sign-ups, the user id
 // as text for migrated users) or the lets-roll user id (Doorkeeper's sub). The
-// two can't collide across users: a ULID is 26 chars, a user id a short number.
+// two can't collide across users because lets-roll keeps a numeric principal_id
+// equal to its own user's id and refuses all-digit sign-up subs (User.provision;
+// principal_id is unique). Revisit if auth-service ever issues other numeric subs.
 func (m Member) Is(sub string) bool {
 	if sub == "" {
 		return false

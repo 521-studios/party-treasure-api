@@ -84,7 +84,33 @@ func playerAndGM(t *testing.T, rosterStatus int) (gm, player http.Handler) {
 	return gm, player
 }
 
+// asUser runs f with the verified sub and lets-roll roster swapped, restoring both.
+func asUser(t *testing.T, sub string, roster []letsroll.Member, f func(t *testing.T)) {
+	t.Helper()
+	oldSub, oldRoster := testSub, testRoster
+	testSub, testRoster = sub, roster
+	t.Cleanup(func() { testSub, testRoster = oldSub, oldRoster })
+	f(t)
+}
+
+// Every identity form reaches controls via letsroll.Member.Is (cy73.29): a
+// lets-roll id, an auth-service sign-up's ULID, and that sign-up's Doorkeeper id.
 func TestTrade_PlayerActsOnlyForOwnCharacters(t *testing.T) {
+	const ulid, otherULID = "01JF0000000000000000000000", "01JF0000000000000000000001"
+	signups := []letsroll.Member{{UserID: 9, PrincipalID: ulid, CharacterID: 1}, {UserID: 8, PrincipalID: otherULID, CharacterID: 2}}
+	for _, c := range []struct {
+		name, sub string
+		roster    []letsroll.Member
+	}{
+		{"lets-roll id", testSub, testRoster},
+		{"auth-service ULID", ulid, signups},
+		{"sign-up via Doorkeeper id", "9", signups},
+	} {
+		t.Run(c.name, func(t *testing.T) { asUser(t, c.sub, c.roster, playerActsOnlyForOwnCharacters) })
+	}
+}
+
+func playerActsOnlyForOwnCharacters(t *testing.T) {
 	gm, player := playerAndGM(t, 0)
 	offer := func(r http.Handler, from, to string) (int, string) {
 		rec, tr := postTrade(t, r, `{"from":"`+from+`","to":"`+to+`","coins":{"gp":1}}`)
