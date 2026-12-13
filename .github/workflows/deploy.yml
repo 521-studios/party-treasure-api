@@ -39,7 +39,7 @@ jobs:
       cancel-in-progress: false
     env:
       TF_STATE_BUCKET: 521studios-infra-tfstate-242288027927
-      OIDC_ISSUER: https://lets-roll.staging.521studios.com
+      OIDC_ISSUER: https://auth.staging.521studios.com
       LETS_ROLL_URL: https://lets-roll.staging.521studios.com
     steps:
       - uses: actions/checkout@v6
