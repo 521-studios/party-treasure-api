@@ -137,7 +137,7 @@ func (h *handler) controls(w http.ResponseWriter, r *http.Request) (mine func(ow
 	sub := auth.Subject(r.Context())
 	own := map[string]bool{}
 	for _, m := range members {
-		if strconv.Itoa(m.UserID) == sub {
+		if m.Is(sub) {
 			own["CHARACTER#"+strconv.Itoa(m.CharacterID)] = true
 		}
 	}

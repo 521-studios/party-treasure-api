@@ -131,7 +131,7 @@ func gmServer(t *testing.T, amGM bool, statusCode int) *httptest.Server {
 // partyRoutes) plays CHARACTER#1; another user plays CHARACTER#2.
 var testRoster = []letsroll.Member{{UserID: 7, CharacterID: 1}, {UserID: 8, CharacterID: 2}}
 
-const testSub = "7"
+var testSub = "7" // var so asUser can swap identities (no test here runs in parallel)
 
 // rosterServer stubs lets-roll: /members answers rosterStatus (0 = testRoster),
 // everything else answers statusCode (0 = the game, with amGM).

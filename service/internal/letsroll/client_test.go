@@ -64,7 +64,7 @@ func TestFetchMembers_ForwardsBearerAndParsesRoster(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth, gotPath = r.Header.Get("Authorization"), r.URL.Path
 		// lets-roll's shape: integer ids; user_id null for an unowned character.
-		_, _ = w.Write([]byte(`[{"user_id":7,"username":"ann","character_id":1,"character_name":"Ezren"},` +
+		_, _ = w.Write([]byte(`[{"user_id":7,"username":"ann","principal_id":"7","character_id":1,"character_name":"Ezren"},` +
 			`{"user_id":null,"username":null,"character_id":2,"character_name":"NPC"}]`))
 	}))
 	defer srv.Close()
@@ -76,8 +76,34 @@ func TestFetchMembers_ForwardsBearerAndParsesRoster(t *testing.T) {
 	if gotAuth != "Bearer tok" || gotPath != "/api/v1/games/3/members" {
 		t.Fatalf("auth=%q path=%q", gotAuth, gotPath)
 	}
-	if len(m) != 2 || m[0] != (Member{UserID: 7, CharacterID: 1}) || m[1] != (Member{UserID: 0, CharacterID: 2}) {
+	if len(m) != 2 || m[0] != (Member{UserID: 7, PrincipalID: "7", CharacterID: 1}) || m[1] != (Member{UserID: 0, CharacterID: 2}) {
 		t.Fatalf("members = %+v", m)
+	}
+}
+
+func TestMemberIs(t *testing.T) {
+	migrated := Member{UserID: 7, PrincipalID: "7", CharacterID: 1}
+	signup := Member{UserID: 9, PrincipalID: "01JF0000000000000000000000", CharacterID: 2}
+	legacy := Member{UserID: 7, CharacterID: 3} // lets-roll before principal_id
+	unowned := Member{CharacterID: 4}
+	for _, c := range []struct {
+		m    Member
+		sub  string
+		want bool
+	}{
+		{migrated, "7", true},
+		{signup, "01JF0000000000000000000000", true}, // auth-service sign-up
+		{signup, "9", true},                          // same user via a Doorkeeper token (prod)
+		{signup, "7", false},
+		{signup, "01JF0000000000000000000001", false}, // exact principal match only
+		{legacy, "7", true},
+		{migrated, "", false},
+		{unowned, "", false},
+		{unowned, "0", false}, // a null user_id never matches
+	} {
+		if got := c.m.Is(c.sub); got != c.want {
+			t.Errorf("%+v.Is(%q) = %v, want %v", c.m, c.sub, got, c.want)
+		}
 	}
 }
 
