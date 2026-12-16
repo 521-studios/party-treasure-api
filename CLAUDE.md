@@ -57,4 +57,4 @@ cd service && go test ./...              # unit tests
 ## Conventions
 - `gofmt` clean (CI + pre-commit gate); `go vet` clean; tests via `go test`.
 - All work via PR; staging deploys on merge.
-- On ares the IaC CLI is `tofu` (OpenTofu, as in CI); `terraform` is not installed, so run `tofu fmt`/`validate`/`plan` in `terraform/`.
+- IaC CLI is `tofu` (OpenTofu, same as CI); `terraform` isn't installed on ares. Run `tofu fmt`/`validate`/`plan` in `terraform/`.
