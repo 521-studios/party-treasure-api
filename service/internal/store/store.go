@@ -226,10 +226,12 @@ func (s *Store) UpdateItem(ctx context.Context, gameID, itemID string, apply fun
 // with its new ledger entry in one DynamoDB transaction. The item put is
 // conditioned on the payload still being the one read, and the ledger put on the
 // id being unused. So a concurrent edit, or a second sale under the same id,
-// fails with ErrConflict instead of crediting coins twice. An error from apply is
+// fails with ErrConflict instead of crediting coins twice. When apply also returns
+// a part split off the lot (a partial sale, nwfu), the part is written only if its
+// key is new, and it is the item returned as sold. An error from apply is
 // returned unchanged, with nothing written.
 func (s *Store) SellItem(ctx context.Context, gameID, itemID string,
-	apply func(model.Item) (model.Item, model.LedgerEntry, error)) (model.Item, model.LedgerEntry, error) {
+	apply func(model.Item) (model.Item, *model.Item, model.LedgerEntry, error)) (model.Item, model.LedgerEntry, error) {
 	out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{
 		TableName:      aws.String(s.table),
 		ConsistentRead: aws.Bool(true),
@@ -245,11 +247,11 @@ func (s *Store) SellItem(ctx context.Context, gameID, itemID string,
 	if err != nil {
 		return model.Item{}, model.LedgerEntry{}, err
 	}
-	sold, entry, err := apply(it)
+	lot, part, entry, err := apply(it)
 	if err != nil {
 		return model.Item{}, model.LedgerEntry{}, err
 	}
-	itemAV, err := withPayload(key(gameID, itemSK(itemID)), sold)
+	itemAV, err := withPayload(key(gameID, itemSK(itemID)), lot)
 	if err != nil {
 		return model.Item{}, model.LedgerEntry{}, err
 	}
@@ -257,22 +259,33 @@ func (s *Store) SellItem(ctx context.Context, gameID, itemID string,
 	if err != nil {
 		return model.Item{}, model.LedgerEntry{}, err
 	}
-	_, err = s.db.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
-		TransactItems: []types.TransactWriteItem{
-			{Put: &types.Put{
-				TableName:                 aws.String(s.table),
-				Item:                      itemAV,
-				ConditionExpression:       aws.String("payload = :old"),
-				ExpressionAttributeValues: map[string]types.AttributeValue{":old": out.Item["payload"]},
-			}},
-			{Put: &types.Put{
-				TableName:           aws.String(s.table),
-				Item:                ledgerAV,
-				ConditionExpression: aws.String("attribute_not_exists(pk)"),
-			}},
-		},
-	})
-	if err != nil {
+	puts := []types.TransactWriteItem{
+		{Put: &types.Put{
+			TableName:                 aws.String(s.table),
+			Item:                      itemAV,
+			ConditionExpression:       aws.String("payload = :old"),
+			ExpressionAttributeValues: map[string]types.AttributeValue{":old": out.Item["payload"]},
+		}},
+		{Put: &types.Put{
+			TableName:           aws.String(s.table),
+			Item:                ledgerAV,
+			ConditionExpression: aws.String("attribute_not_exists(pk)"),
+		}},
+	}
+	sold := lot
+	if part != nil {
+		partAV, err := withPayload(key(gameID, itemSK(part.ID)), *part)
+		if err != nil {
+			return model.Item{}, model.LedgerEntry{}, err
+		}
+		puts = append(puts, types.TransactWriteItem{Put: &types.Put{
+			TableName:           aws.String(s.table),
+			Item:                partAV,
+			ConditionExpression: aws.String("attribute_not_exists(pk)"),
+		}})
+		sold = *part
+	}
+	if _, err = s.db.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: puts}); err != nil {
 		return model.Item{}, model.LedgerEntry{}, conflictOr(err)
 	}
 	return sold, entry, nil
@@ -442,10 +455,11 @@ func (s *Store) GetTrade(ctx context.Context, gameID, id string) (model.Trade, b
 // accepted at once can't both pass a stale cover check: the second gets
 // ErrConflict. A missing row is version 0 (no migration). Only trades touch the
 // row; other coin paths don't, as balances may already go negative via adjust.
-// ErrNotFound when the trade is missing; an error from apply is returned
-// unchanged, with nothing written.
+// Created items (the parts split off a lot, nwfu) are written only if their keys
+// are new. ErrNotFound when the trade is missing; an error from apply is
+// returned unchanged, with nothing written.
 func (s *Store) ResolveTrade(ctx context.Context, gameID, tradeID string,
-	apply func(t model.Trade, getItem func(id string) (model.Item, error)) (model.Trade, []model.Item, *model.LedgerEntry, error)) (model.Trade, error) {
+	apply func(t model.Trade, getItem func(id string) (model.Item, error)) (Resolution, error)) (model.Trade, error) {
 	read := func(k map[string]types.AttributeValue) (map[string]types.AttributeValue, error) {
 		out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(s.table), Key: k, ConsistentRead: aws.Bool(true)})
 		if err != nil {
@@ -489,10 +503,11 @@ func (s *Store) ResolveTrade(ctx context.Context, gameID, tradeID string,
 		itemRaw[id] = raw["payload"]
 		return decodePayload[model.Item](raw)
 	}
-	resolved, items, entry, err := apply(t, getItem)
+	res, err := apply(t, getItem)
 	if err != nil {
 		return model.Trade{}, err
 	}
+	resolved, items, entry := res.Trade, res.Items, res.Entry
 
 	unchanged := func(k map[string]types.AttributeValue, v any, old types.AttributeValue) (types.TransactWriteItem, error) {
 		av, err := withPayload(k, v)
@@ -521,6 +536,17 @@ func (s *Store) ResolveTrade(ctx context.Context, gameID, tradeID string,
 			return model.Trade{}, err
 		}
 		puts = append(puts, put)
+	}
+	for _, it := range res.Created {
+		av, err := withPayload(key(gameID, itemSK(it.ID)), it)
+		if err != nil {
+			return model.Trade{}, err
+		}
+		puts = append(puts, types.TransactWriteItem{Put: &types.Put{
+			TableName:           aws.String(s.table),
+			Item:                av,
+			ConditionExpression: aws.String("attribute_not_exists(pk)"),
+		}})
 	}
 	if entry != nil {
 		av, err := withPayload(key(gameID, ledgerSK(entry.ID)), *entry)
@@ -557,6 +583,16 @@ func (s *Store) ResolveTrade(ctx context.Context, gameID, tradeID string,
 		return model.Trade{}, conflictOr(err)
 	}
 	return resolved, nil
+}
+
+// Resolution is what ResolveTrade's apply decides: the trade as resolved, the
+// existing items it changes, any new items (split-off parts), and an optional
+// ledger entry.
+type Resolution struct {
+	Trade   model.Trade
+	Items   []model.Item
+	Created []model.Item
+	Entry   *model.LedgerEntry
 }
 
 // ListTrades returns a party's trades, sorted by id (ULID → creation order).

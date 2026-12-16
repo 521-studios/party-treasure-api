@@ -302,13 +302,13 @@ func TestStore_SellItemConflictWritesNothing(t *testing.T) {
 	now := time.Now().UTC()
 
 	// Another writer changes the item between SellItem's read and its write.
-	_, _, err := st.SellItem(ctx, "g1", "ITEMA", func(it model.Item) (model.Item, model.LedgerEntry, error) {
+	_, _, err := st.SellItem(ctx, "g1", "ITEMA", func(it model.Item) (model.Item, *model.Item, model.LedgerEntry, error) {
 		edited := it
 		edited.Name = "renamed meanwhile"
 		if err := seedItem(st, ctx, "g1", edited); err != nil {
 			t.Fatalf("PutItem: %v", err)
 		}
-		return model.ApplySale(it, model.SellInput{ClientULID: "SALE1", Coins: model.Currency{GP: 5}}, now, it.Owner)
+		return model.ApplyPartialSale(it, model.SellInput{ClientULID: "SALE1", Coins: model.Currency{GP: 5}}, now, it.Owner)
 	})
 	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("SellItem err = %v, want ErrConflict", err)
@@ -321,8 +321,8 @@ func TestStore_SellItemConflictWritesNothing(t *testing.T) {
 	}
 
 	// With no interference the same sale goes through.
-	sold, entry, err := st.SellItem(ctx, "g1", "ITEMA", func(it model.Item) (model.Item, model.LedgerEntry, error) {
-		return model.ApplySale(it, model.SellInput{ClientULID: "SALE1", Coins: model.Currency{GP: 5}}, now, it.Owner)
+	sold, entry, err := st.SellItem(ctx, "g1", "ITEMA", func(it model.Item) (model.Item, *model.Item, model.LedgerEntry, error) {
+		return model.ApplyPartialSale(it, model.SellInput{ClientULID: "SALE1", Coins: model.Currency{GP: 5}}, now, it.Owner)
 	})
 	if err != nil || sold.Status != model.StatusSold || entry.Kind != model.LedgerSale {
 		t.Fatalf("SellItem = %+v, %+v, %v", sold, entry, err)
@@ -347,8 +347,8 @@ func TestStore_LedgerIsAppendOnly(t *testing.T) {
 	if err := seedItem(st, ctx, "g1", sampleItem("ITEMA")); err != nil {
 		t.Fatalf("PutItem: %v", err)
 	}
-	_, _, err := st.SellItem(ctx, "g1", "ITEMA", func(it model.Item) (model.Item, model.LedgerEntry, error) {
-		return model.ApplySale(it, model.SellInput{ClientULID: "L1", Coins: model.Currency{GP: 1}}, time.Now().UTC(), it.Owner)
+	_, _, err := st.SellItem(ctx, "g1", "ITEMA", func(it model.Item) (model.Item, *model.Item, model.LedgerEntry, error) {
+		return model.ApplyPartialSale(it, model.SellInput{ClientULID: "L1", Coins: model.Currency{GP: 1}}, time.Now().UTC(), it.Owner)
 	})
 	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("SellItem onto a taken ledger id = %v, want ErrConflict", err)

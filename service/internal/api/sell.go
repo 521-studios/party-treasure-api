@@ -34,6 +34,21 @@ func (h *handler) sellItem(w http.ResponseWriter, r *http.Request) {
 	if h.replaySale(w, r, gameID, itemID, in.ClientULID) {
 		return
 	}
+	// A partial sale's part takes client_ulid as its item id: it must not name this
+	// item or any other existing one (a replay was handled above).
+	if in.Qty != nil {
+		if in.ClientULID == itemID {
+			writeJSON(w, http.StatusBadRequest, errBody("client_ulid must not be the item's own id"))
+			return
+		}
+		if _, err := h.cfg.Store.GetItem(r.Context(), gameID, in.ClientULID); err == nil {
+			writeJSON(w, http.StatusConflict, errBody("client_ulid collides with an existing item"))
+			return
+		} else if !errors.Is(err, store.ErrNotFound) {
+			internalError(w, r, "could not check the client_ulid", err)
+			return
+		}
+	}
 
 	party, err := h.partySettings(r.Context(), gameID)
 	if err != nil {
@@ -41,14 +56,28 @@ func (h *handler) sellItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	item, entry, err := h.cfg.Store.SellItem(r.Context(), gameID, itemID, func(it model.Item) (model.Item, model.LedgerEntry, error) {
-		return model.ApplySale(it, in, now, party.SaleCredit(it.Owner))
-	})
+	sell := func() (model.Item, model.LedgerEntry, error) {
+		return h.cfg.Store.SellItem(r.Context(), gameID, itemID, func(it model.Item) (model.Item, *model.Item, model.LedgerEntry, error) {
+			return model.ApplyPartialSale(it, in, now, party.SaleCredit(it.Owner))
+		})
+	}
+	item, entry, err := sell()
+	// A partial sale that lost a race to an unrelated change of its lot is retried;
+	// ApplyPartialSale re-checks the qty each time (nwfu).
+	for i := 1; i < resolveAttempts && in.Qty != nil && errors.Is(err, store.ErrConflict); i++ {
+		if h.replaySale(w, r, gameID, itemID, in.ClientULID) {
+			return
+		}
+		item, entry, err = sell()
+	}
+	var short model.ErrShort
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusCreated, sellResult{Item: item, Ledger: entry})
 	case errors.Is(err, store.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, errBody("item not found"))
+	case errors.As(err, &short):
+		writeJSON(w, http.StatusBadRequest, errBody(err.Error())) // as an offer of too many is
 	case errors.Is(err, model.ErrAlreadySold):
 		writeJSON(w, http.StatusConflict, errBody(err.Error()))
 	case errors.Is(err, store.ErrConflict):
@@ -75,15 +104,34 @@ func (h *handler) replaySale(w http.ResponseWriter, r *http.Request, gameID, ite
 	if !found {
 		return false
 	}
-	if prior.Kind != model.LedgerSale || len(prior.ItemIDs) != 1 || prior.ItemIDs[0] != itemID {
+	// A partial sale sold the part split off as item <client_ulid>.
+	soldID := itemID
+	if prior.Kind == model.LedgerSale && len(prior.ItemIDs) == 1 && prior.ItemIDs[0] == id && id != itemID {
+		soldID = id
+	}
+	if prior.Kind != model.LedgerSale || len(prior.ItemIDs) != 1 || prior.ItemIDs[0] != soldID {
 		writeJSON(w, http.StatusConflict, errBody("client_ulid collides with an existing ledger entry"))
 		return true
 	}
-	it, err := h.cfg.Store.GetItem(r.Context(), gameID, itemID)
+	it, err := h.cfg.Store.GetItem(r.Context(), gameID, soldID)
 	if err != nil {
 		internalError(w, r, "could not load the sold item", err)
 		return true
 	}
+	if soldID != itemID && !splitFrom(it, itemID) {
+		writeJSON(w, http.StatusConflict, errBody("client_ulid collides with an existing ledger entry"))
+		return true
+	}
 	writeJSON(w, http.StatusOK, sellResult{Item: it, Ledger: prior})
 	return true
+}
+
+// splitFrom reports whether part was split off item id.
+func splitFrom(part model.Item, id string) bool {
+	for _, e := range part.History {
+		if e.Kind == "split" && e.Note == "split from "+id {
+			return true
+		}
+	}
+	return false
 }

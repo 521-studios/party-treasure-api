@@ -63,8 +63,19 @@ func (h *handler) createTrade(w http.ResponseWriter, r *http.Request) {
 		id = ulid.New()
 	}
 
-	// Offer-time validation: every item exists and is owned by `from`.
-	if code, err := h.checkItemsOwnedBy(r.Context(), gameID, in.ItemIDs, in.From); code == http.StatusInternalServerError {
+	// Offer-time validation: every item exists, is owned by `from` and has the qty.
+	// A whole-item line is pinned to the lot's qty now, so a lot that shrinks before
+	// accept (a partial trade or sale) makes the offer stale instead of quietly
+	// delivering fewer.
+	lines := make([]model.TradeItem, len(in.Items))
+	ids := make([]string, len(in.Items))
+	for i, l := range in.Items {
+		lines[i], ids[i] = model.TradeItem{ID: l.ID}, l.ID
+		if l.Qty != nil {
+			lines[i].Qty = *l.Qty
+		}
+	}
+	if code, err := h.checkItemsOwnedBy(r.Context(), gameID, lines, in.From); code == http.StatusInternalServerError {
 		internalError(w, r, "could not load the offered items", err)
 		return
 	} else if err != nil {
@@ -88,7 +99,8 @@ func (h *handler) createTrade(w http.ResponseWriter, r *http.Request) {
 		ID:        id,
 		From:      in.From,
 		To:        in.To,
-		ItemIDs:   in.ItemIDs,
+		ItemIDs:   ids,
+		Items:     lines,
 		Coins:     in.Coins,
 		Status:    model.TradeOffered,
 		Note:      in.Note,
@@ -157,33 +169,47 @@ func (h *handler) acceptTrade(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	h.writeResolved(w, r, func(t model.Trade, getItem func(string) (model.Item, error)) (model.Trade, []model.Item, *model.LedgerEntry, error) {
+	partial := false // a part-of-a-lot line: a lost race is retried, not failed (nwfu)
+	h.writeResolved(w, r, func() bool { return partial }, func(t model.Trade, getItem func(string) (model.Item, error)) (store.Resolution, error) {
+		fail := func(err error) (store.Resolution, error) { return store.Resolution{Trade: t}, err }
 		if !mine(t.To) {
-			return t, nil, nil, notYours{}
+			return fail(notYours{})
 		}
 		if t.Status != model.TradeOffered {
-			return t, nil, nil, tradeNotOffered{t.Status}
+			return fail(tradeNotOffered{t.Status})
 		}
 		// Genuine drift (item missing/moved, coins spent) is a 409; a store failure
 		// must stay a 500 so a client treating 409 as "stale, don't retry" can't
 		// abandon a valid trade over a transient blip.
 		now := time.Now().UTC()
 		note := "trade " + t.ID
-		items := make([]model.Item, 0, len(t.ItemIDs))
-		for _, id := range t.ItemIDs {
-			it, err := getItem(id)
+		var items, created []model.Item
+		for _, l := range t.Lines() {
+			it, err := getItem(l.ID)
 			if errors.Is(err, store.ErrNotFound) {
-				return t, nil, nil, tradeStale{fmt.Sprintf("item %s not found", id)}
+				return fail(tradeStale{fmt.Sprintf("item %s not found", l.ID)})
 			}
 			if err != nil {
-				return t, nil, nil, err
+				return fail(err)
 			}
 			if it.Owner != t.From {
-				return t, nil, nil, tradeStale{fmt.Sprintf("item %s is not owned by %s", id, t.From)}
+				return fail(tradeStale{fmt.Sprintf("item %s is not owned by %s", l.ID, t.From)})
+			}
+			if l.Qty > it.Qty {
+				return fail(tradeStale{model.ErrShort{ID: l.ID, Has: it.Qty, Want: l.Qty}.Error()})
+			}
+			if l.Qty > 0 && l.Qty < it.Qty {
+				partial = true
+				src, part, err := model.SplitItem(it, l.Qty, ulid.New(), t.To, note, now)
+				if err != nil {
+					return fail(err)
+				}
+				items, created = append(items, src), append(created, part)
+				continue
 			}
 			updated, err := model.ApplyItemUpdate(it, model.ItemUpdate{Owner: &t.To, Note: &note}, now)
 			if err != nil {
-				return t, nil, nil, err
+				return fail(err)
 			}
 			items = append(items, updated)
 		}
@@ -194,10 +220,10 @@ func (h *handler) acceptTrade(w http.ResponseWriter, r *http.Request) {
 			// fail with 409 instead of overdrawing (zd14).
 			ok, err := h.fromCanCover(ctx, gameID, t.From, t.Coins)
 			if err != nil {
-				return t, nil, nil, err
+				return fail(err)
 			}
 			if !ok {
-				return t, nil, nil, tradeStale{"from cannot cover the coins"}
+				return fail(tradeStale{"from cannot cover the coins"})
 			}
 			entry = &model.LedgerEntry{
 				ID:    ulid.New(),
@@ -213,7 +239,7 @@ func (h *handler) acceptTrade(w http.ResponseWriter, r *http.Request) {
 		}
 		t.Status = model.TradeAccepted
 		t.ResolvedAt = &now
-		return t, items, entry, nil
+		return store.Resolution{Trade: t, Items: items, Created: created, Entry: entry}, nil
 	})
 }
 
@@ -234,29 +260,35 @@ func (h *handler) resolveTrade(w http.ResponseWriter, r *http.Request, status st
 	if !ok {
 		return
 	}
-	h.writeResolved(w, r, func(t model.Trade, _ func(string) (model.Item, error)) (model.Trade, []model.Item, *model.LedgerEntry, error) {
+	h.writeResolved(w, r, nil, func(t model.Trade, _ func(string) (model.Item, error)) (store.Resolution, error) {
 		if !mine(side(t)) {
-			return t, nil, nil, notYours{}
+			return store.Resolution{Trade: t}, notYours{}
 		}
 		if t.Status != model.TradeOffered {
-			return t, nil, nil, tradeNotOffered{t.Status}
+			return store.Resolution{Trade: t}, tradeNotOffered{t.Status}
 		}
 		now := time.Now().UTC()
 		t.Status = status
 		t.ResolvedAt = &now
-		return t, nil, nil, nil
+		return store.Resolution{Trade: t}, nil
 	})
 }
 
 // writeResolved runs apply through store.ResolveTrade and writes the response:
 // the resolved trade (200), 404 for an unknown trade, 409 for a trade no longer
 // open or no longer valid, and 409 when a concurrent request resolved or changed
-// it first (saying what it is now, when it can tell).
-func (h *handler) writeResolved(w http.ResponseWriter, r *http.Request,
-	apply func(model.Trade, func(string) (model.Item, error)) (model.Trade, []model.Item, *model.LedgerEntry, error)) {
+// it first (saying what it is now, when it can tell). When retry reports true
+// after a lost race, the whole read-check-write runs again, up to resolveAttempts
+// times, so a still-valid partial accept isn't failed by an unrelated change to
+// its lot; apply re-checks owner and qty each time.
+func (h *handler) writeResolved(w http.ResponseWriter, r *http.Request, retry func() bool,
+	apply func(model.Trade, func(string) (model.Item, error)) (store.Resolution, error)) {
 	gameID := chi.URLParam(r, "gameID")
 	tradeID := chi.URLParam(r, "tradeID")
 	trade, err := h.cfg.Store.ResolveTrade(r.Context(), gameID, tradeID, apply)
+	for i := 1; i < resolveAttempts && errors.Is(err, store.ErrConflict) && retry != nil && retry(); i++ {
+		trade, err = h.cfg.Store.ResolveTrade(r.Context(), gameID, tradeID, apply)
+	}
 	var notOffered tradeNotOffered
 	var stale tradeStale
 	switch {
@@ -290,11 +322,17 @@ func (h *handler) listTrades(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, trades)
 }
 
-// checkItemsOwnedBy confirms every id names an existing item currently owned by
-// owner. Returns (404, err) if any item is missing, (400, err) if any is not owned
-// by owner, (500, err) on a store failure; (200, nil) when all check out.
-func (h *handler) checkItemsOwnedBy(ctx context.Context, gameID string, itemIDs []string, owner string) (int, error) {
-	for _, id := range itemIDs {
+// resolveAttempts bounds writeResolved's retries of a partial accept.
+const resolveAttempts = 3
+
+// checkItemsOwnedBy confirms every line names an existing item currently owned by
+// owner with at least the line's qty, and pins each whole-item line (qty 0) to the
+// item's current qty, in place. Returns (404, err) if any item is missing,
+// (400, err) if any is not owned by owner or is short, (500, err) on a store
+// failure; (200, nil) when all check out.
+func (h *handler) checkItemsOwnedBy(ctx context.Context, gameID string, lines []model.TradeItem, owner string) (int, error) {
+	for i, l := range lines {
+		id := l.ID
 		it, err := h.cfg.Store.GetItem(ctx, gameID, id)
 		if errors.Is(err, store.ErrNotFound) {
 			return http.StatusNotFound, fmt.Errorf("item %s not found", id)
@@ -304,6 +342,12 @@ func (h *handler) checkItemsOwnedBy(ctx context.Context, gameID string, itemIDs 
 		}
 		if it.Owner != owner {
 			return http.StatusBadRequest, fmt.Errorf("item %s is not owned by %s", id, owner)
+		}
+		if l.Qty > it.Qty {
+			return http.StatusBadRequest, model.ErrShort{ID: id, Has: it.Qty, Want: l.Qty}
+		}
+		if l.Qty == 0 {
+			lines[i].Qty = it.Qty // pin "whole" to what it is now
 		}
 	}
 	return http.StatusOK, nil

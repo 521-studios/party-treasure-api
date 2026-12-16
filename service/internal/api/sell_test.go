@@ -176,8 +176,8 @@ func TestSell_LostRaceToSameIDReplays(t *testing.T) {
 	gm, race, st := newRaceHandler(t)
 	id := seedItem(t, gm)
 	race.before = func() { // the same sale, committed by a parallel request
-		_, _, err := st.SellItem(context.Background(), "g1", id, func(it model.Item) (model.Item, model.LedgerEntry, error) {
-			return model.ApplySale(it, model.SellInput{ClientULID: "SALE1", Coins: model.Currency{GP: 6}}, time.Now().UTC(), it.Owner)
+		_, _, err := st.SellItem(context.Background(), "g1", id, func(it model.Item) (model.Item, *model.Item, model.LedgerEntry, error) {
+			return model.ApplyPartialSale(it, model.SellInput{ClientULID: "SALE1", Coins: model.Currency{GP: 6}}, time.Now().UTC(), it.Owner)
 		})
 		if err != nil {
 			t.Errorf("parallel sale: %v", err)
