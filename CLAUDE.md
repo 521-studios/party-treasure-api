@@ -44,6 +44,12 @@ can't overdraw it (missing = 0). `ContentRef` is copied verbatim from encounter-
 released treasure refs are cross-service-compatible. `MaskItemFor(item, isGM)`
 hides a masked+unidentified item's identity from non-GM viewers.
 
+Trades (`items: [{id, qty}]`, or legacy `item_ids`) and sells (`qty`) can move
+part of an item: the lot is split inside the same transaction (`model.SplitItem`),
+the part gets a new id (a sale's part is the sale's `client_ulid`) and never
+inherits for-sale. A partial accept/sell that loses a race is retried (bounded)
+while the qty still fits; received lots never merge (the web stacks look-alikes).
+
 Releases are idempotent by a client-supplied `client_ulid` — the release ledger
 entry's id IS that ulid, so a replay is a direct key read that returns the prior
 result instead of duplicating.

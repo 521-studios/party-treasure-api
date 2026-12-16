@@ -1,6 +1,10 @@
 package model
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+	"time"
+)
 
 func TestTradeInputValidate(t *testing.T) {
 	cases := map[string]struct {
@@ -56,8 +60,66 @@ func TestTradeInputValidate_DedupsItemIDs(t *testing.T) {
 	if err := in.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
-	if len(in.ItemIDs) != 2 || in.ItemIDs[0] != "i1" || in.ItemIDs[1] != "i2" {
-		t.Fatalf("item_ids not deduped (first-seen order): %v", in.ItemIDs)
+	if len(in.Items) != 2 || in.Items[0].ID != "i1" || in.Items[1].ID != "i2" || in.Items[0].Qty != nil {
+		t.Fatalf("item_ids not deduped into whole-item lines (first-seen order): %+v", in.Items)
+	}
+}
+
+func TestTradeInputValidate_Items(t *testing.T) {
+	one, zero := 1, 0
+	base := func(items []TradeItemInput, ids ...string) TradeInput {
+		return TradeInput{From: OwnerPool, To: "CHARACTER#1", Items: items, ItemIDs: ids}
+	}
+	for name, tc := range map[string]struct {
+		in      TradeInput
+		wantErr bool
+	}{
+		"part":         {base([]TradeItemInput{{ID: "i1", Qty: &one}}), false},
+		"whole":        {base([]TradeItemInput{{ID: "i1"}}), false},
+		"both forms":   {base([]TradeItemInput{{ID: "i1"}}, "i2"), true},
+		"duplicate id": {base([]TradeItemInput{{ID: "i1"}, {ID: "i1", Qty: &one}}), true},
+		"qty zero":     {base([]TradeItemInput{{ID: "i1", Qty: &zero}}), true},
+		"empty id":     {base([]TradeItemInput{{ID: " "}}), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := tc.in.Validate(); (err != nil) != tc.wantErr {
+				t.Fatalf("Validate() err=%v, wantErr=%v", err, tc.wantErr)
+			}
+		})
+	}
+	// A part counts twice toward the transaction limit.
+	var many []TradeItemInput
+	for i := 0; i < MaxTradeItems/2+1; i++ {
+		many = append(many, TradeItemInput{ID: fmt.Sprintf("i%d", i), Qty: &one})
+	}
+	if in := base(many); in.Validate() == nil {
+		t.Fatalf("%d partial lines passed the %d-action limit", len(many), MaxTradeItems)
+	}
+}
+
+func TestSplitItem(t *testing.T) {
+	now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	it := Item{ID: "src", Name: "Dagger", Qty: 5, Owner: OwnerPool, Status: StatusHeld, ForSale: true, SaleClass: SaleNormal, SalePercent: 50, Masked: true, MaskLabel: "blade"}
+	src, part, err := SplitItem(it, 2, "new", "CHARACTER#1", "trade t1", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src.Qty != 3 || !src.ForSale || src.History[len(src.History)-1].Note != "split 2 to new" {
+		t.Fatalf("source = %+v", src)
+	}
+	if part.ID != "new" || part.Qty != 2 || part.Owner != "CHARACTER#1" || part.ForSale || !part.Masked || part.MaskLabel != "blade" || part.Name != "Dagger" {
+		t.Fatalf("part = %+v", part)
+	}
+	if part.History[0].Note != "split from src" {
+		t.Fatalf("part history = %+v", part.History)
+	}
+	if it.Qty != 5 || len(it.History) != 0 {
+		t.Fatalf("input mutated: %+v", it)
+	}
+	for _, n := range []int{0, 5, 6} {
+		if _, _, err := SplitItem(it, n, "x", "CHARACTER#1", "", now); err == nil {
+			t.Fatalf("split %d of 5 should fail", n)
+		}
 	}
 }
 

@@ -636,35 +636,68 @@ var validTradeStatuses = map[string]bool{
 // (PK PARTY#<game_id>, SK TRADE#<ulid>). It is resolved by accept/decline/cancel;
 // only an accept transfers anything. ResolvedAt is set when it leaves "offered".
 type Trade struct {
-	ID         string     `json:"id"`
-	From       string     `json:"from"`
-	To         string     `json:"to"`
-	ItemIDs    []string   `json:"item_ids,omitempty"`
-	Coins      Currency   `json:"coins"`
-	Status     string     `json:"status"`
-	Note       string     `json:"note,omitempty"`
-	CreatedAt  time.Time  `json:"created_at"`
-	ResolvedAt *time.Time `json:"resolved_at,omitempty"`
+	ID         string      `json:"id"`
+	From       string      `json:"from"`
+	To         string      `json:"to"`
+	ItemIDs    []string    `json:"item_ids,omitempty"` // every traded item, whole or part (legacy readers)
+	Items      []TradeItem `json:"items,omitempty"`    // with quantities; absent on trades from before nwfu
+	Coins      Currency    `json:"coins"`
+	Status     string      `json:"status"`
+	Note       string      `json:"note,omitempty"`
+	CreatedAt  time.Time   `json:"created_at"`
+	ResolvedAt *time.Time  `json:"resolved_at,omitempty"`
 }
 
-// MaxTradeItems keeps an accepted trade (its items + the trade + one ledger
-// entry) inside one DynamoDB transaction, which holds at most 100 actions.
-const MaxTradeItems = 98
+// TradeItem is one line of a trade: an item and how many of its qty move. Qty 0
+// (omitted) moves the whole item; 1..qty-1 splits it on accept (nwfu).
+type TradeItem struct {
+	ID  string `json:"id"`
+	Qty int    `json:"qty,omitempty"`
+}
+
+// Lines is the trade's items with quantities, reading a pre-nwfu trade's
+// item_ids as whole items.
+func (t Trade) Lines() []TradeItem {
+	if len(t.Items) > 0 {
+		return t.Items
+	}
+	out := make([]TradeItem, len(t.ItemIDs))
+	for i, id := range t.ItemIDs {
+		out[i] = TradeItem{ID: id}
+	}
+	return out
+}
+
+// MaxTradeItems keeps an accepted trade inside one DynamoDB transaction (at most
+// 100 actions): the trade, a ledger entry and the owner's trade-version row, plus
+// one write per item and one more per item split. Items + partial lines count
+// against it.
+const MaxTradeItems = 97
 
 // TradeInput is the POST /trades body: who's moving what to whom.
 type TradeInput struct {
 	From    string   `json:"from"`
 	To      string   `json:"to"`
-	ItemIDs []string `json:"item_ids,omitempty"`
-	Coins   Currency `json:"coins"`
-	Note    string   `json:"note,omitempty"`
+	ItemIDs []string `json:"item_ids,omitempty"` // legacy: whole items
+	// Items moves part of an item: qty omitted is the whole item, else 1..its qty.
+	// Send items or item_ids, not both.
+	Items []TradeItemInput `json:"items,omitempty"`
+	Coins Currency         `json:"coins"`
+	Note  string           `json:"note,omitempty"`
 	// ClientULID, when supplied, becomes the trade's id and makes the offer
 	// idempotent: a replay returns the prior trade instead of creating a duplicate.
 	ClientULID string `json:"client_ulid,omitempty"`
 }
 
-// Validate normalizes (dedupes item_ids) and checks a trade offer in place. A
-// trade must move something: at least one item or a non-zero coin amount.
+// TradeItemInput is one items[] entry of a trade offer.
+type TradeItemInput struct {
+	ID  string `json:"id"`
+	Qty *int   `json:"qty,omitempty"`
+}
+
+// Validate normalizes and checks a trade offer in place: legacy item_ids
+// (deduped) become whole-item Items. A trade must move something: at least one
+// item or a non-zero coin amount.
 func (in *TradeInput) Validate() error {
 	if !validOwner(in.From) {
 		return fmt.Errorf("from must be %q or CHARACTER#<id>", OwnerPool)
@@ -685,14 +718,64 @@ func (in *TradeInput) Validate() error {
 			return fmt.Errorf("item_ids must not contain empty values")
 		}
 	}
-	in.ItemIDs = dedup(in.ItemIDs)
-	if len(in.ItemIDs) > MaxTradeItems {
-		return fmt.Errorf("a trade moves at most %d items", MaxTradeItems)
+	if len(in.ItemIDs) > 0 && len(in.Items) > 0 {
+		return fmt.Errorf("send items or item_ids, not both")
 	}
-	if len(in.ItemIDs) == 0 && IsZeroCurrency(in.Coins) {
+	if len(in.Items) == 0 {
+		for _, id := range dedup(in.ItemIDs) {
+			in.Items = append(in.Items, TradeItemInput{ID: id})
+		}
+	}
+	in.ItemIDs = nil
+	seen := map[string]bool{}
+	actions := 0
+	for _, l := range in.Items {
+		if strings.TrimSpace(l.ID) == "" {
+			return fmt.Errorf("items must not contain empty ids")
+		}
+		if seen[l.ID] {
+			return fmt.Errorf("item %s appears more than once", l.ID)
+		}
+		seen[l.ID] = true
+		actions++
+		if l.Qty != nil {
+			if *l.Qty < 1 {
+				return fmt.Errorf("item %s: qty must be >= 1", l.ID)
+			}
+			actions++ // may split: one more write on accept
+		}
+	}
+	if actions > MaxTradeItems {
+		return fmt.Errorf("a trade moves at most %d items (a part of an item counts twice)", MaxTradeItems)
+	}
+	if len(in.Items) == 0 && IsZeroCurrency(in.Coins) {
 		return fmt.Errorf("a trade must move at least one item or some coins")
 	}
 	return nil
+}
+
+// SplitItem takes n of it's qty (0 < n < it.Qty) into a new item partID owned by
+// to: the same identity (ref, name, mask, identified, sale class and percent) but
+// never listed for sale, since that was the sender's intent. Both lots record the
+// split. Pure; the caller writes both in one transaction (nwfu).
+func SplitItem(it Item, n int, partID, to, note string, now time.Time) (src, part Item, err error) {
+	if n < 1 || n >= it.Qty {
+		return Item{}, Item{}, fmt.Errorf("split %d of %d: must leave at least one", n, it.Qty)
+	}
+	src = it
+	src.Qty = it.Qty - n
+	src.History = append(append([]ItemEvent(nil), it.History...), ItemEvent{At: now, Kind: "split", Note: fmt.Sprintf("split %d to %s", n, partID)})
+	part = it
+	part.ID = partID
+	part.Qty = n
+	part.ForSale = false
+	part.History = append(append([]ItemEvent(nil), it.History...), ItemEvent{At: now, Kind: "split", Note: "split from " + it.ID})
+	if to != part.Owner {
+		if part, err = ApplyItemUpdate(part, ItemUpdate{Owner: &to, Note: &note}, now); err != nil {
+			return Item{}, Item{}, err
+		}
+	}
+	return src, part, nil
 }
 
 // ErrAlreadySold is returned by ApplySale for an item whose status is already sold.
@@ -705,6 +788,9 @@ type SellInput struct {
 	ClientULID string   `json:"client_ulid"`
 	Coins      Currency `json:"coins"`
 	Note       string   `json:"note,omitempty"`
+	// Qty sells part of the lot (1..its qty); omitted sells it all. A part is split
+	// off as a new item whose id is ClientULID, and that item is the one sold (nwfu).
+	Qty *int `json:"qty,omitempty"`
 }
 
 // Validate checks the sell request. A zero-coin sale is allowed: the GM may give
@@ -718,7 +804,46 @@ func (in *SellInput) Validate() error {
 			return fmt.Errorf("coin amounts must be >= 0")
 		}
 	}
+	if in.Qty != nil && *in.Qty < 1 {
+		return fmt.Errorf("qty must be >= 1")
+	}
 	return nil
+}
+
+// ErrShort is returned for a partial trade or sale of more than an item holds.
+type ErrShort struct {
+	ID        string
+	Has, Want int
+}
+
+func (e ErrShort) Error() string {
+	return fmt.Sprintf("item %s has only %d, not %d", e.ID, e.Has, e.Want)
+}
+
+// ApplyPartialSale sells in.Qty of it: the whole lot via ApplySale when Qty is
+// omitted or all of it, else a part split off as item in.ClientULID (it keeps the
+// rest). Returns the lot as it should be written, the new part (nil when unsplit)
+// and the sale entry, which names the item actually sold. Pure.
+func ApplyPartialSale(it Item, in SellInput, now time.Time, creditTo string) (lot Item, part *Item, entry LedgerEntry, err error) {
+	if in.Qty == nil || *in.Qty == it.Qty {
+		lot, entry, err = ApplySale(it, in, now, creditTo)
+		return lot, nil, entry, err
+	}
+	if it.Status == StatusSold {
+		return Item{}, nil, LedgerEntry{}, ErrAlreadySold
+	}
+	if *in.Qty > it.Qty {
+		return Item{}, nil, LedgerEntry{}, ErrShort{it.ID, it.Qty, *in.Qty}
+	}
+	src, p, err := SplitItem(it, *in.Qty, in.ClientULID, it.Owner, "", now)
+	if err != nil {
+		return Item{}, nil, LedgerEntry{}, err
+	}
+	sold, entry, err := ApplySale(p, in, now, creditTo)
+	if err != nil {
+		return Item{}, nil, LedgerEntry{}, err
+	}
+	return src, &sold, entry, nil
 }
 
 // ApplySale returns the sold item and the sale ledger entry for it. The coins go
