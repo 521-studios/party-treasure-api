@@ -132,7 +132,7 @@ func TestTrade_RacingPartialsOfOneLot(t *testing.T) {
 			if rec.Code != tc.wantCode {
 				t.Fatalf("second accept = %d %s, want %d", rec.Code, rec.Body, tc.wantCode)
 			}
-			if tc.wantCode == http.StatusConflict && !strings.Contains(rec.Body.String(), "only 2 left") {
+			if tc.wantCode == http.StatusConflict && !strings.Contains(rec.Body.String(), "has only 2, not 3") {
 				t.Fatalf("409 body %s should say how many are left", rec.Body)
 			}
 			src, _ := st.GetItem(context.Background(), "g1", id)
@@ -175,7 +175,55 @@ func TestSell_PartialSplitsAndSellsThePart(t *testing.T) {
 		t.Fatalf("reused client_ulid on another item = %d %s, want 409", rec.Code, rec.Body)
 	}
 	// More than the lot holds is a 409 that says how many there are.
-	if rec := do(t, router, http.MethodPost, sellPath(id), `{"client_ulid":"SALE3","coins":{},"qty":4}`); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "only 3") {
-		t.Fatalf("oversell = %d %s, want 409 only 3", rec.Code, rec.Body)
+	if rec := do(t, router, http.MethodPost, sellPath(id), `{"client_ulid":"SALE3","coins":{},"qty":4}`); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "only 3") {
+		t.Fatalf("oversell = %d %s, want 400 only 3", rec.Code, rec.Body)
+	}
+}
+
+// A whole-item offer is pinned to the lot's qty at offer time: if a partial sale
+// shrinks the lot first, accepting it is a 409, not a quiet delivery of fewer.
+func TestTrade_WholeOfferOfAShrunkLotIs409(t *testing.T) {
+	h, _ := newHandler(t, true, 0)
+	router := partyRoutes(h)
+	id := releaseQty(t, router, "R1", 5)
+	rec, whole := postTrade(t, router, `{"from":"POOL","to":"CHARACTER#1","items":[{"id":"`+id+`"}]}`)
+	if rec.Code != http.StatusCreated || whole.Items[0].Qty != 5 {
+		t.Fatalf("offer = %d %+v, want the whole line pinned to 5", rec.Code, whole.Items)
+	}
+	if rec := do(t, router, http.MethodPost, sellPath(id), `{"client_ulid":"SALE1","coins":{},"qty":2}`); rec.Code != http.StatusCreated {
+		t.Fatalf("partial sale = %d %s", rec.Code, rec.Body)
+	}
+	if rec := do(t, router, http.MethodPost, tradesPath+"/"+whole.ID+"/accept", ""); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "has only 3, not 5") {
+		t.Fatalf("accept = %d %s, want 409 has only 3, not 5", rec.Code, rec.Body)
+	}
+}
+
+// A trade stored before nwfu (item_ids only, no items) still accepts as whole items.
+func TestTrade_LegacyStoredTradeAccepts(t *testing.T) {
+	h, _ := newHandler(t, true, 0)
+	router := partyRoutes(h)
+	id := releaseQty(t, router, "R1", 3)
+	legacy := model.Trade{ID: "01LEGACYTRADE0000000000000", From: model.OwnerPool, To: "CHARACTER#1", ItemIDs: []string{id}, Status: model.TradeOffered}
+	if err := h.cfg.Store.PutTrade(context.Background(), "g1", legacy); err != nil {
+		t.Fatal(err)
+	}
+	if rec := do(t, router, http.MethodPost, tradesPath+"/"+legacy.ID+"/accept", ""); rec.Code != http.StatusOK {
+		t.Fatalf("accept legacy = %d %s", rec.Code, rec.Body)
+	}
+	if got := itemsOf(t, h, "CHARACTER#1"); len(got) != 1 || got[0].ID != id || got[0].Qty != 3 {
+		t.Fatalf("received = %+v, want the whole item", got)
+	}
+}
+
+func TestSell_PartialClientULIDGuards(t *testing.T) {
+	h, _ := newHandler(t, true, 0)
+	router := partyRoutes(h)
+	id := releaseQty(t, router, "R1", 5)
+	other := releaseQty(t, router, "R2", 5)
+	if rec := do(t, router, http.MethodPost, sellPath(id), `{"client_ulid":"`+id+`","coins":{},"qty":1}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("client_ulid = own id: %d %s, want 400", rec.Code, rec.Body)
+	}
+	if rec := do(t, router, http.MethodPost, sellPath(id), `{"client_ulid":"`+other+`","coins":{},"qty":1}`); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "existing item") {
+		t.Fatalf("client_ulid = another item: %d %s, want 409 existing item", rec.Code, rec.Body)
 	}
 }

@@ -64,6 +64,9 @@ func (h *handler) createTrade(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Offer-time validation: every item exists, is owned by `from` and has the qty.
+	// A whole-item line is pinned to the lot's qty now, so a lot that shrinks before
+	// accept (a partial trade or sale) makes the offer stale instead of quietly
+	// delivering fewer.
 	lines := make([]model.TradeItem, len(in.Items))
 	ids := make([]string, len(in.Items))
 	for i, l := range in.Items {
@@ -193,7 +196,7 @@ func (h *handler) acceptTrade(w http.ResponseWriter, r *http.Request) {
 				return fail(tradeStale{fmt.Sprintf("item %s is not owned by %s", l.ID, t.From)})
 			}
 			if l.Qty > it.Qty {
-				return fail(tradeStale{fmt.Sprintf("item %s has only %d left, not %d", l.ID, it.Qty, l.Qty)})
+				return fail(tradeStale{model.ErrShort{ID: l.ID, Has: it.Qty, Want: l.Qty}.Error()})
 			}
 			if l.Qty > 0 && l.Qty < it.Qty {
 				partial = true
@@ -323,11 +326,12 @@ func (h *handler) listTrades(w http.ResponseWriter, r *http.Request) {
 const resolveAttempts = 3
 
 // checkItemsOwnedBy confirms every line names an existing item currently owned by
-// owner with at least the line's qty. Returns (404, err) if any item is missing,
+// owner with at least the line's qty, and pins each whole-item line (qty 0) to the
+// item's current qty, in place. Returns (404, err) if any item is missing,
 // (400, err) if any is not owned by owner or is short, (500, err) on a store
 // failure; (200, nil) when all check out.
 func (h *handler) checkItemsOwnedBy(ctx context.Context, gameID string, lines []model.TradeItem, owner string) (int, error) {
-	for _, l := range lines {
+	for i, l := range lines {
 		id := l.ID
 		it, err := h.cfg.Store.GetItem(ctx, gameID, id)
 		if errors.Is(err, store.ErrNotFound) {
@@ -340,7 +344,10 @@ func (h *handler) checkItemsOwnedBy(ctx context.Context, gameID string, lines []
 			return http.StatusBadRequest, fmt.Errorf("item %s is not owned by %s", id, owner)
 		}
 		if l.Qty > it.Qty {
-			return http.StatusBadRequest, fmt.Errorf("item %s has only %d, not %d", id, it.Qty, l.Qty)
+			return http.StatusBadRequest, model.ErrShort{ID: id, Has: it.Qty, Want: l.Qty}
+		}
+		if l.Qty == 0 {
+			lines[i].Qty = it.Qty // pin "whole" to what it is now
 		}
 	}
 	return http.StatusOK, nil

@@ -34,6 +34,21 @@ func (h *handler) sellItem(w http.ResponseWriter, r *http.Request) {
 	if h.replaySale(w, r, gameID, itemID, in.ClientULID) {
 		return
 	}
+	// A partial sale's part takes client_ulid as its item id: it must not name this
+	// item or any other existing one (a replay was handled above).
+	if in.Qty != nil {
+		if in.ClientULID == itemID {
+			writeJSON(w, http.StatusBadRequest, errBody("client_ulid must not be the item's own id"))
+			return
+		}
+		if _, err := h.cfg.Store.GetItem(r.Context(), gameID, in.ClientULID); err == nil {
+			writeJSON(w, http.StatusConflict, errBody("client_ulid collides with an existing item"))
+			return
+		} else if !errors.Is(err, store.ErrNotFound) {
+			internalError(w, r, "could not check the client_ulid", err)
+			return
+		}
+	}
 
 	party, err := h.partySettings(r.Context(), gameID)
 	if err != nil {
@@ -61,7 +76,9 @@ func (h *handler) sellItem(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusCreated, sellResult{Item: item, Ledger: entry})
 	case errors.Is(err, store.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, errBody("item not found"))
-	case errors.Is(err, model.ErrAlreadySold), errors.As(err, &short):
+	case errors.As(err, &short):
+		writeJSON(w, http.StatusBadRequest, errBody(err.Error())) // as an offer of too many is
+	case errors.Is(err, model.ErrAlreadySold):
 		writeJSON(w, http.StatusConflict, errBody(err.Error()))
 	case errors.Is(err, store.ErrConflict):
 		// A same-id request that won the race is a replay. Anything else changed
