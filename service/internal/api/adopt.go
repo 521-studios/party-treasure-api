@@ -421,8 +421,6 @@ func relinkEntry(meta model.PartyMeta, ledger []model.LedgerEntry, now time.Time
 	return e, true
 }
 
-// openTrades lists the ids of trades still offered; nil (after writing a 500)
-// when the trades can't be read.
 // noOpenTrades writes the 409 (listing them) or a 500 unless the party has no open trades.
 func (h *handler) noOpenTrades(w http.ResponseWriter, r *http.Request, partyID string) bool {
 	open := h.openTrades(w, r, partyID)
@@ -432,6 +430,8 @@ func (h *handler) noOpenTrades(w http.ResponseWriter, r *http.Request, partyID s
 	return open != nil && len(open) == 0
 }
 
+// openTrades lists the ids of trades still offered; nil (after writing a 500)
+// when the trades can't be read.
 func (h *handler) openTrades(w http.ResponseWriter, r *http.Request, partyID string) []string {
 	ts, err := h.cfg.Store.ListTrades(r.Context(), partyID)
 	if err != nil {
@@ -514,6 +514,8 @@ func createFailed(w http.ResponseWriter, r *http.Request, partyID string, err er
 	case errors.As(err, &invalid):
 		writeJSON(w, http.StatusBadRequest, errBody("Let's Roll refused the game: "+invalid.Message))
 	case errors.Is(err, letsroll.ErrForbidden):
+		// Also lets-roll refusing PT's own service token (scope, rotated secret).
+		slog.WarnContext(r.Context(), "lets-roll refused create game", "party", partyID, "error", err)
 		writeJSON(w, http.StatusForbidden, errBody("Let's Roll refused to create the game"))
 	default:
 		slog.ErrorContext(r.Context(), "lets-roll create game failed", "party", partyID, "error", err)

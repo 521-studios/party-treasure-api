@@ -93,8 +93,8 @@ Create a game (32oq.5, `createGame` in `adopt.go`): `POST …/lets-roll-game` as
 party id, `source_character_id` = the character id; lets-roll replays the same game on retry),
 then adopts into it, mapping by the echoed `source_character_id`, never by position. Players'
 characters are held for them in lets-roll until they "Join game" (lets-roll ic6q). Once the
-issuer isn't lets-roll, the call also carries PT's own service token (`internal/svctoken`, a copy
-of EB's; scope `lr:create-game`; secret `auth-service/<env>/clients/party-treasure-<env>`, read
+issuer isn't lets-roll, the call also carries PT's own service token (`internal/svctoken`, adapted
+from EB's; scope `lr:create-game`; secret `auth-service/<env>/clients/party-treasure-<env>`, read
 by this API only, never the SPA) in `X-Service-Token`, the GM's token in `X-Access-Token`.
 
 Releases are idempotent by a client-supplied `client_ulid` — the release ledger

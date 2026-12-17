@@ -2,9 +2,11 @@ package letsroll
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -193,5 +195,13 @@ func TestCreateGame_Failures(t *testing.T) {
 		if _, err := c.CreateGame(context.Background(), "user", NewGame{Name: "Crew"}); !tc.ok(err) {
 			t.Errorf("status %d body %q: err = %v", tc.code, tc.body, err)
 		}
+	}
+}
+
+// An NPC's character carries no owner_sub at all: lets-roll 422s a blank one.
+func TestNewCharacter_NoOwnerOmitsTheKey(t *testing.T) {
+	b, err := json.Marshal(NewCharacter{Name: "Hench", SourceCharacterID: "hn"})
+	if err != nil || strings.Contains(string(b), "owner_sub") {
+		t.Fatalf("body = %s, %v", b, err)
 	}
 }
