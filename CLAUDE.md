@@ -55,7 +55,8 @@ Single DynamoDB table keyed `PARTY#<party_id>` / (`SETTINGS` | `ITEM#<ulid>` |
 Party ids are opaque (521-architect modules-and-parties.md): a legacy party's is its
 lets-roll game id (no `META`; lets-roll answers membership and roster); a stub's is a
 server-minted ULID (never client-chosen: it could equal a game id and take over that
-party). A stub's `META` (name, gm_sub) and `CHAR#` roster (owner_sub; none = NPC) answer
+party). A stub's `META` (name, gm_sub) and `CHAR#` roster (owner_sub, none = unclaimed; `npc` marks the GM's own, which
+invites never offer) answer
 membership and `controls` with no lets-roll call; `internal/api/releases.go:resolveParty`
 is the one place that decides which. `USER#<sub>` / `PARTY#<id>` rows list a user's stubs (payload: the characters they
 hold there; claim/unclaim rewrite it in the character's transaction, and the last

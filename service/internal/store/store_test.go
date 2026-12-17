@@ -377,3 +377,10 @@ func TestConflictOr_OnlyConflictsAreConflicts(t *testing.T) {
 func seedItem(s *Store, ctx context.Context, gameID string, it model.Item) error {
 	return s.putPayload(ctx, key(gameID, itemSK(it.ID)), it)
 }
+
+// A read or write that races a transaction on the same item is a retryable conflict.
+func TestConflictOr_TransactionConflictIsConflict(t *testing.T) {
+	if err := conflictOr(&types.TransactionConflictException{}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("conflictOr(TransactionConflictException) = %v, want ErrConflict", err)
+	}
+}

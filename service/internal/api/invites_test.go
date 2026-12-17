@@ -252,3 +252,23 @@ func TestInvite_MissingPointerStillRotatesAndRevokes(t *testing.T) {
 		want(t, do(t, r, http.MethodDelete, "/api/party/parties/"+id+"/invite", ""), http.StatusNoContent, "revoke")
 	})
 }
+
+// A character's npc flag is part of what a create retry must match, and the GM
+// can set it on one made before the flag existed.
+func TestCharacter_NPCFlagOnRetryAndPatch(t *testing.T) {
+	r := stubRouter(t, newMem())
+	id, tok := stubWithInvite(t, r)
+	P := "/api/party/parties/" + id
+	asUser(t, "gm-sub", nil, func(t *testing.T) {
+		want(t, do(t, r, http.MethodPost, P+"/characters", `{"name":"Pip","client_ulid":"P","npc":true}`), http.StatusConflict, "retry P as an NPC")
+		want(t, do(t, r, http.MethodPatch, P+"/characters/P", `{}`), http.StatusBadRequest, "empty patch")
+		rec := do(t, r, http.MethodPatch, P+"/characters/P", `{"npc":true}`)
+		want(t, rec, http.StatusOK, "mark P an NPC")
+		if c := decodeAs[characterView](t, rec); !c.NPC || c.Name != "Pip" {
+			t.Fatalf("after marking = %+v", c)
+		}
+	})
+	asUser(t, "p1", nil, func(t *testing.T) {
+		want(t, do(t, r, http.MethodPost, "/api/party/invites/claim", `{"token":"`+tok+`","character_id":"P"}`), http.StatusNotFound, "claim a marked NPC")
+	})
+}
