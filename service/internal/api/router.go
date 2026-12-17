@@ -4,6 +4,7 @@
 package api
 
 import (
+	_ "embed"
 	"log/slog"
 	"net/http"
 	"time"
@@ -43,6 +44,8 @@ func NewRouter(cfg Config) *chi.Mux {
 
 	// Public: liveness/readiness, no auth.
 	r.Get("/api/party/healthz", h.health)
+	// The API's own contract (public-api.md), public like any API doc.
+	r.Get("/api/party/openapi.yaml", serveOpenAPI)
 
 	// Releasing loot is authorized by EITHER the trusted encounter-builder-api
 	// service role (SigV4 caller identity, no OIDC bearer) OR a GM bearer. It must
@@ -115,4 +118,16 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	n, err := w.ResponseWriter.Write(b)
 	w.bytes += n
 	return n, err
+}
+
+// openAPISpec is the API contract, also at the repo root as a symlink.
+// TestOpenAPICoversEveryRoute fails when a route is missing from it.
+//
+//go:embed openapi.yaml
+var openAPISpec []byte
+
+func serveOpenAPI(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/yaml")
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	_, _ = w.Write(openAPISpec)
 }

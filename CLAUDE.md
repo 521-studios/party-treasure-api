@@ -41,6 +41,13 @@ Env: `OIDC_ISSUER` (required), `OIDC_AUDIENCE`, `ENV`, `PARTY_TABLE`,
 `LETS_ROLL_URL` (lets-roll's API host; defaults to `OIDC_ISSUER`, which stops
 being lets-roll at the auth-service cut-over).
 
+## API contract
+`openapi.yaml` (root symlink → `service/internal/api/openapi.yaml`, embedded and served at
+`/api/party/openapi.yaml`) is the public v1 contract (public-api.md). `TestOpenAPICoversEveryRoute`
+fails if a served route is missing from it or it documents one that isn't served. v1 is
+additive-only, so compat surface (e.g. trades' legacy `item_ids`) stays out. Lint:
+`npx -y @redocly/cli@latest lint openapi.yaml`.
+
 ## Data model
 Single DynamoDB table keyed `PARTY#<game_id>` / (`SETTINGS` | `ITEM#<ulid>` |
 `LEDGER#<ulid>` | `TRADE#<ulid>` | `TRADEVER#<owner>`). `TRADEVER#` is a per-owner
