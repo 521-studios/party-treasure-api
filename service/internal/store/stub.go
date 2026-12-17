@@ -72,10 +72,16 @@ func (s *Store) CreateParty(ctx context.Context, p model.PartyMeta, clientULID s
 	if err != nil {
 		return model.PartyMeta{}, false, err
 	}
-	mine, _ := withPayload(userKey(p.GMSub, p.ID), struct{}{})
-	made, _ := withPayload(createKey(p.GMSub, clientULID), struct {
+	mine, err := withPayload(userKey(p.GMSub, p.ID), struct{}{})
+	if err != nil {
+		return model.PartyMeta{}, false, err
+	}
+	made, err := withPayload(createKey(p.GMSub, clientULID), struct {
 		PartyID string `json:"party_id"`
 	}{p.ID})
+	if err != nil {
+		return model.PartyMeta{}, false, err
+	}
 	notExists := aws.String("attribute_not_exists(pk)")
 	_, err = s.db.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
 		{Put: &types.Put{TableName: aws.String(s.table), Item: meta, ConditionExpression: notExists}},
@@ -89,8 +95,11 @@ func (s *Store) CreateParty(ctx context.Context, p model.PartyMeta, clientULID s
 		return model.PartyMeta{}, false, err
 	}
 	row, err := s.getPayload(ctx, createKey(p.GMSub, clientULID))
-	if err != nil {
+	if errors.Is(err, ErrNotFound) { // lost to a concurrent write that isn't ours to replay
 		return model.PartyMeta{}, false, ErrConflict
+	}
+	if err != nil {
+		return model.PartyMeta{}, false, err
 	}
 	prior, err := decodePayload[struct {
 		PartyID string `json:"party_id"`
@@ -160,11 +169,17 @@ func (s *Store) CreateCharacter(ctx context.Context, partyID string, c model.Cha
 		return model.Character{}, false, err
 	}
 	cur, err := s.getPayload(ctx, key(partyID, charSK(c.ID)))
-	if err != nil {
+	if errors.Is(err, ErrNotFound) {
 		return model.Character{}, false, ErrConflict
 	}
+	if err != nil {
+		return model.Character{}, false, err
+	}
 	got, err := decodePayload[model.Character](cur)
-	if err != nil || got.Name != c.Name {
+	if err != nil {
+		return model.Character{}, false, err
+	}
+	if got.Name != c.Name {
 		return model.Character{}, false, ErrConflict
 	}
 	return got, false, nil

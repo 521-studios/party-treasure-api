@@ -64,8 +64,16 @@ func (h *handler) createParty(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sub := auth.Subject(r.Context())
+	if sub == "" { // a token with no subject can't own a party
+		writeJSON(w, http.StatusUnauthorized, errBody("token has no subject"))
+		return
+	}
 	p := model.PartyMeta{ID: ulid.New(), Name: in.Name, GMSub: sub, CreatedAt: time.Now().UTC()}
 	p, created, err := h.cfg.Store.CreateParty(r.Context(), p, in.ClientULID)
+	if errors.Is(err, store.ErrConflict) {
+		writeJSON(w, http.StatusConflict, errBody("a concurrent request used this client_ulid; retry"))
+		return
+	}
 	if err != nil {
 		internalError(w, r, "could not create the party", err)
 		return

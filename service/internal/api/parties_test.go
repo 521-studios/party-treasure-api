@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -10,6 +11,8 @@ import (
 	"github.com/521studios/party-treasure-api/internal/letsroll"
 	"github.com/521studios/party-treasure-api/internal/model"
 	"github.com/521studios/party-treasure-api/internal/store"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
 // stubRouter serves the party routes over mem with a lets-roll that fails the
@@ -151,4 +154,92 @@ func TestLegacyParty_RosterLivesInLetsRoll(t *testing.T) {
 	}
 	want(t, do(t, r, http.MethodGet, "/api/party/parties/g1/characters", ""), http.StatusConflict, "legacy roster")
 	want(t, do(t, r, http.MethodPost, "/api/party/parties/g1/characters", `{"name":"x","client_ulid":"X"}`), http.StatusConflict, "legacy add character")
+}
+
+// A party whose META names a lets-roll game (an adopted stub) asks lets-roll
+// about that game, not the party id, and keeps its own name. Its USER# rows
+// don't list it: lets-roll lists linked parties.
+func TestLinkedParty_AsksLetsRollAboutItsGame(t *testing.T) {
+	mem := newMem()
+	var asked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.Path)
+		_ = json.NewEncoder(w).Encode(letsroll.Game{ID: 77, Name: "LR name", AmGM: true})
+	}))
+	t.Cleanup(srv.Close)
+	r := partyRoutes(&handler{cfg: Config{Env: "test", Store: store.New(mem, "t"), LetsRoll: letsroll.New(srv.URL)}})
+	st := store.New(mem, "t")
+	if _, _, err := st.CreateParty(context.Background(), model.PartyMeta{ID: "S1", Name: "Crew", GMSub: testSub}, "C1"); err != nil {
+		t.Fatal(err)
+	}
+	k := map[string]types.AttributeValue{"pk": &types.AttributeValueMemberS{Value: "PARTY#S1"}, "sk": &types.AttributeValueMemberS{Value: "META"}}
+	k["payload"] = &types.AttributeValueMemberS{Value: `{"id":"S1","name":"Crew","gm_sub":"` + testSub + `","lets_roll_game_id":"77"}`}
+	mem.items[ck(k)] = k
+
+	got := decodeAs[partyView](t, do(t, r, http.MethodGet, "/api/party/parties/S1", ""))
+	if got.Name != "Crew" || got.LetsRollGameID != "77" || !got.AmGM {
+		t.Fatalf("linked party = %+v", got)
+	}
+	if len(asked) != 1 || asked[0] != "/api/v1/games/77" {
+		t.Fatalf("lets-roll asked %v, want /api/v1/games/77", asked)
+	}
+	want(t, do(t, r, http.MethodGet, "/api/party/parties/S1/characters", ""), http.StatusConflict, "linked roster")
+	if list := decodeAs[[]partyView](t, do(t, r, http.MethodGet, "/api/party/parties", "")); len(list) != 0 {
+		t.Fatalf("linked party listed as a stub: %+v", list)
+	}
+}
+
+// queryFails is memDynamo with every Query failing: GetMeta works, the roster read doesn't.
+type queryFails struct{ *memDynamo }
+
+func (queryFails) Query(context.Context, *dynamodb.QueryInput, ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
+	return nil, errors.New("boom")
+}
+
+// resolveParty fails closed: a store error is a 500, never a pass or a lets-roll fallback.
+func TestResolveParty_StoreErrorsFailClosed(t *testing.T) {
+	mem := newMem()
+	if _, _, err := store.New(mem, "t").CreateParty(context.Background(), model.PartyMeta{ID: "S1", Name: "Crew", GMSub: testSub}, "C1"); err != nil {
+		t.Fatal(err)
+	}
+	for name, db := range map[string]store.DynamoAPI{"GetMeta fails": errDynamo{}, "roster read fails": queryFails{mem}} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("%s: lets-roll was called", name)
+		}))
+		r := partyRoutes(&handler{cfg: Config{Env: "test", Store: store.New(db, "t"), LetsRoll: letsroll.New(srv.URL)}})
+		want(t, do(t, r, http.MethodGet, "/api/party/parties/S1/treasure", ""), http.StatusInternalServerError, name)
+		srv.Close()
+	}
+}
+
+func TestCharacterRoutes_Validate(t *testing.T) {
+	r := stubRouter(t, newMem())
+	asUser(t, "gm-sub", nil, func(t *testing.T) {
+		id := decodeAs[partyView](t, do(t, r, http.MethodPost, "/api/party/parties", `{"name":"Crew","client_ulid":"C1"}`)).ID
+		want(t, do(t, r, http.MethodPost, "/api/party/parties/"+id+"/characters", `{"name":"Tom","client_ulid":"T"}`), http.StatusCreated, "add")
+		for _, body := range []string{`{"name":"","client_ulid":"X"}`, `{"name":"x","client_ulid":"a#b"}`} {
+			want(t, do(t, r, http.MethodPost, "/api/party/parties/"+id+"/characters", body), http.StatusBadRequest, "add "+body)
+		}
+		want(t, do(t, r, http.MethodPatch, "/api/party/parties/"+id+"/characters/T", `{"name":"  "}`), http.StatusBadRequest, "rename blank")
+	})
+}
+
+// UpdateCharacter writes only over the row it read: an edit that landed in
+// between makes it a conflict, not a silent overwrite.
+func TestUpdateCharacter_LostRaceIsConflict(t *testing.T) {
+	st := store.New(newMem(), "t")
+	ctx := context.Background()
+	if _, _, err := st.CreateCharacter(ctx, "S1", model.Character{ID: "T", Name: "Tom"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := st.UpdateCharacter(ctx, "S1", "T", func(c model.Character) (model.Character, error) {
+		if _, err := st.UpdateCharacter(ctx, "S1", "T", func(c model.Character) (model.Character, error) { c.Name = "Theirs"; return c, nil }); err != nil {
+			t.Fatal(err)
+		}
+		c.Name = "Mine"
+		return c, nil
+	})
+	if !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("lost race = %v, want ErrConflict", err)
+	}
 }
