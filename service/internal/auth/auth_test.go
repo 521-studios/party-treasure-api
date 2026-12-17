@@ -545,3 +545,26 @@ func TestMiddleware_APITokenScopes(t *testing.T) {
 		}
 	}
 }
+
+// TestVerify_NoSPAAudienceStillRefusesOtherAppsTokens (8l2c.6 review): with
+// OIDC_AUDIENCE unset (prod today), another app's -api/-svc token must not pass
+// as an unscoped SPA token; our own -api token and a plain token still do.
+func TestVerify_NoSPAAudienceStillRefusesOtherAppsTokens(t *testing.T) {
+	tp := newTestProvider(t)
+	defer tp.close()
+	v, err := NewVerifier(context.Background(), Config{Issuer: tp.issuer, APIAudience: "party-treasure-test-api"})
+	if err != nil {
+		t.Fatalf("NewVerifier: %v", err)
+	}
+	for aud, wantOK := range map[string]bool{
+		"party-treasure-web":         true,
+		"party-treasure-test-api":    true,
+		"encounter-builder-test-api": false,
+		"encounter-builder-test-svc": false,
+	} {
+		raw := tp.mint(t, func(b *jwt.Builder) *jwt.Builder { return b.Audience([]string{aud}) })
+		if _, err := v.Verify(context.Background(), raw); (err == nil) != wantOK {
+			t.Errorf("aud %s: err = %v, want ok=%v", aud, err, wantOK)
+		}
+	}
+}

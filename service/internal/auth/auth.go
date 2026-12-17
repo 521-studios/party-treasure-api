@@ -243,6 +243,16 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (jwt.Token, error) {
 	if v.audience != "" && !hasAud(tok, v.audience) && !v.isAPIToken(tok) {
 		return nil, fmt.Errorf("auth: aud %v not accepted", tok.Audience())
 	}
+	// With no SPA audience pinned (prod today), still refuse another app's API or
+	// service token: it would otherwise pass as a full-rights SPA token, since only
+	// our own -api audience is scope-checked.
+	if v.audience == "" {
+		for _, a := range tok.Audience() {
+			if (strings.HasSuffix(a, "-api") || strings.HasSuffix(a, "-svc")) && a != v.apiAud {
+				return nil, fmt.Errorf("auth: aud %q is another app's", a)
+			}
+		}
+	}
 	return tok, nil
 }
 
@@ -310,6 +320,7 @@ func (v *Verifier) Middleware(next http.Handler) http.Handler {
 				ok = ok || hasScope(tok, sc)
 			}
 			if !ok {
+				w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="`+need[0]+`"`)
 				writeJSON(w, http.StatusForbidden, "token lacks scope "+need[0])
 				return
 			}
