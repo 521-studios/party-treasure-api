@@ -2,14 +2,19 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/521studios/party-treasure-api/internal/auth"
 	"github.com/521studios/party-treasure-api/internal/letsroll"
 	"github.com/521studios/party-treasure-api/internal/store"
+	"github.com/521studios/party-treasure-api/internal/svctoken"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 )
 
 // BuildConfig assembles the router Config from the environment: the OIDC
@@ -52,11 +57,47 @@ func BuildConfig(ctx context.Context, envDefault string) (Config, error) {
 		lrURL = issuer
 	}
 
+	lr := letsroll.New(lrURL)
+	// 32oq.5: once the issuer is the auth service, create-game also carries PT's
+	// own service token (lr:create-game). Its secret is written by 521-auth's client
+	// registration and only this API reads it. If it can't be read, create-game
+	// sends the GM's token alone, which lets-roll also accepts.
+	if strings.TrimRight(issuer, "/") != strings.TrimRight(lrURL, "/") {
+		if src, err := clientTokens(ctx, secretsmanager.NewFromConfig(awsCfg), issuer, env); err != nil {
+			slog.Error("create-game service token off: no client credentials", "err", err)
+		} else {
+			lr.Service = src
+		}
+	}
+
 	return Config{
 		Auth:                  verifier,
 		Env:                   env,
 		Store:                 store.New(dynamodb.NewFromConfig(awsCfg), table),
-		LetsRoll:              letsroll.New(lrURL),
+		LetsRoll:              lr,
 		ServiceReleaseRoleARN: os.Getenv("RELEASE_SERVICE_ROLE_ARN"), // empty = service-release path disabled
 	}, nil
+}
+
+type secretGetter interface {
+	GetSecretValue(context.Context, *secretsmanager.GetSecretValueInput, ...func(*secretsmanager.Options)) (*secretsmanager.GetSecretValueOutput, error)
+}
+
+// clientTokens reads PT's client credentials (JSON {client_id, client_secret} at
+// auth-service/<env>/clients/party-treasure-<env>, owned by 521-auth) and returns
+// a token source for lets-roll's create-game scope.
+func clientTokens(ctx context.Context, sm secretGetter, issuer, env string) (*svctoken.Source, error) {
+	name := "auth-service/" + env + "/clients/party-treasure-" + env
+	out, err := sm.GetSecretValue(ctx, &secretsmanager.GetSecretValueInput{SecretId: &name})
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", name, err)
+	}
+	var c struct {
+		ClientID     string `json:"client_id"`
+		ClientSecret string `json:"client_secret"`
+	}
+	if out.SecretString == nil || json.Unmarshal([]byte(*out.SecretString), &c) != nil || c.ClientID == "" || c.ClientSecret == "" {
+		return nil, fmt.Errorf("%s is not {client_id, client_secret}", name)
+	}
+	return svctoken.New(issuer, c.ClientID, c.ClientSecret, "lr:create-game"), nil
 }

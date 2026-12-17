@@ -139,6 +139,10 @@ var testSub = "7" // var so asUser can swap identities (no test here runs in par
 func rosterServer(t *testing.T, amGM bool, statusCode, rosterStatus int) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/games" {
+			createGameServer(w, r)
+			return
+		}
 		code := statusCode
 		if strings.HasSuffix(r.URL.Path, "/members") {
 			code = rosterStatus

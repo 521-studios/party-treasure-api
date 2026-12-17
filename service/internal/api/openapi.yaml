@@ -337,6 +337,28 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "502": { $ref: "#/components/responses/LetsRollDown" }
 
+  /api/party/parties/{gameID}/lets-roll-game:
+    parameters: [{ $ref: "#/components/parameters/gameID" }]
+    post:
+      tags: [parties]
+      summary: Create a Let's Roll game from this party (GM; one-way)
+      description: |
+        Let's Roll creates a game you run, with one character per character here,
+        and this party is linked to it as `adopt` links, each character mapped to its
+        copy. A player's character is held for them in Let's Roll until they join the
+        game there; until then they can't see this party. NPCs and unclaimed
+        characters become your NPCs. No request body. Refused (409) while trades are
+        open (`open_trades` lists them). Safe to retry: Let's Roll returns the same
+        game for this party, and a link that failed part-way finishes.
+      x-scopes: [pt.write]
+      responses:
+        "200": { $ref: "#/components/responses/Party" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/LetsRollDown" }
+
   /api/party/invites/lookup:
     post:
       tags: [parties]

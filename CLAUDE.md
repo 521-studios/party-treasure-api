@@ -88,6 +88,15 @@ adopt finishes it. `followAdoption` also rewrites an adopted game id in
 `{gameID}` to the party's id for every route (pointer first, then the legacy id). After
 adoption lets-roll is the roster and authZ authority; `/characters` lists the local rows.
 
+Create a game (32oq.5, `createGame` in `adopt.go`): `POST …/lets-roll-game` asks lets-roll's
+`POST /api/v1/games` for a game with one character per stub character (`source_party_id` = the
+party id, `source_character_id` = the character id; lets-roll replays the same game on retry),
+then adopts into it, mapping by the echoed `source_character_id`, never by position. Players'
+characters are held for them in lets-roll until they "Join game" (lets-roll ic6q). Once the
+issuer isn't lets-roll, the call also carries PT's own service token (`internal/svctoken`, adapted
+from EB's; scope `lr:create-game`; secret `auth-service/<env>/clients/party-treasure-<env>`, read
+by this API only, never the SPA) in `X-Service-Token`, the GM's token in `X-Access-Token`.
+
 Releases are idempotent by a client-supplied `client_ulid` — the release ledger
 entry's id IS that ulid, so a replay is a direct key read that returns the prior
 result instead of duplicating.
