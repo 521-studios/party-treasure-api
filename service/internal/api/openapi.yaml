@@ -16,7 +16,10 @@ info:
     - the app's own sign-in token (aud = the SPA client id): the user's full rights;
     - a token minted from a personal API token (aud = `party-treasure-<env>-api`):
       `pt.read` for GET, `pt.write` for anything else (it implies read). A missing
-      scope is a 403 with `WWW-Authenticate: Bearer error="insufficient_scope"`.
+      scope is a 403 whose body is an `AuthError` with `error: insufficient_scope`
+      and the needed `scope`; a missing or invalid token is a 401 with
+      `error: invalid_token`. Read the body: `WWW-Authenticate` is sent too, but
+      may arrive renamed as `x-amzn-remapped-www-authenticate`.
 
     A scope never grants more than the user has: the role checks (GM of the
     Let's Roll game, member of it, or the player of a character) apply to both kinds.
@@ -386,10 +389,10 @@ components:
     Settings: { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Settings" } } } }
     Trade: { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Trade" } } } }
     BadRequest: { description: The request is invalid, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
-    Unauthorized: { description: No valid access token, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    Unauthorized: { description: No valid access token, content: { application/json: { schema: { $ref: "#/components/schemas/AuthError" } } } }
     Forbidden:
-      description: Not allowed (not the GM, not a member, not your character), or an API token without the scope
-      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+      description: "Not allowed (not the GM, not a member, not your character): an Error. Or an API token without the scope: an AuthError with error insufficient_scope."
+      content: { application/json: { schema: { anyOf: [{ $ref: "#/components/schemas/AuthError" }, { $ref: "#/components/schemas/Error" }] } } }
     NotFound: { description: Not found, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
     Conflict:
       description: "The state changed underneath you (a stale trade, an item already sold, not enough coins), or the client_ulid was used for something else. Reload and retry."
@@ -402,6 +405,14 @@ components:
       required: [error]
       properties:
         error: { type: string }
+    AuthError:
+      type: object
+      description: An auth failure (RFC 6750 codes). The body is the contract; the WWW-Authenticate header may be renamed in transit.
+      required: [error, error_description]
+      properties:
+        error: { type: string, enum: [invalid_token, insufficient_scope] }
+        error_description: { type: string, description: Human-readable. }
+        scope: { type: string, description: The scope needed. Only on insufficient_scope. }
     ClientULID:
       type: string
       minLength: 1

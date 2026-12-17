@@ -543,6 +543,26 @@ func TestMiddleware_APITokenScopes(t *testing.T) {
 		if rec.Code != c.want {
 			t.Errorf("%s: status = %d, want %d (%s)", c.name, rec.Code, c.want, rec.Body.String())
 		}
+		// public-api.md §2 (zf78): the body carries the RFC 6750 code; the header may be renamed in transit.
+		var body map[string]string
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		switch c.want {
+		case 403:
+			want := ScopeWrite
+			if c.method == http.MethodGet {
+				want = ScopeRead
+			}
+			if body["error"] != "insufficient_scope" || body["scope"] != want || body["error_description"] != "this API token needs the "+want+" scope" {
+				t.Errorf("%s: body = %v", c.name, body)
+			}
+		case 401:
+			if body["error"] != "invalid_token" || body["error_description"] == "" || body["scope"] != "" {
+				t.Errorf("%s: body = %v", c.name, body)
+			}
+		}
+		if c.want != 200 && rec.Header().Get("WWW-Authenticate") == "" {
+			t.Errorf("%s: no WWW-Authenticate", c.name)
+		}
 	}
 }
 
