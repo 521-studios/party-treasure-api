@@ -78,11 +78,12 @@ while the qty still fits; received lots never merge (the web stacks look-alikes)
 
 Adoption (32oq.3, `internal/api/adopt.go`): a stub's GM who also GMs a lets-roll game links
 the stub to it, one-way. One transaction writes the `GAME#` pointer (only if absent; 409
-if the game's legacy partition holds data), sets META `lets_roll_game_id`, marks mapped
-`CHAR#` rows `linked_to` (unmapped become NPCs), appends one `relink` ledger entry and
-deletes the invite; then each mapped item's owner moves with a `relinked` event. META
-`relinking` stays true until that's done: `followAdoption` 409s every other write meanwhile,
-and re-POSTing adopt finishes it. `followAdoption` also rewrites an adopted game id in
+if the game's legacy partition holds data), sets META `lets_roll_game_id` + `relinking`,
+marks mapped `CHAR#` rows `linked_to` (unmapped become NPCs; all conditioned unchanged) and
+deletes the invite. Then, frozen, `finishRelink` appends a `relink` ledger entry for the
+mapped owners' current balances and moves each mapped item with a `relinked` event, then
+clears `relinking`: `followAdoption` 409s every other write meanwhile, and re-POSTing
+adopt finishes it. `followAdoption` also rewrites an adopted game id in
 `{gameID}` to the party's id for every route (pointer first, then the legacy id). After
 adoption lets-roll is the roster and authZ authority; `/characters` lists the local rows.
 

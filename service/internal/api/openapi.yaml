@@ -310,8 +310,8 @@ paths:
       tags: [parties]
       summary: Link this party to a Let's Roll game (GM; one-way)
       description: |
-        `map` gives each character the Let's Roll character it becomes, or "" to keep it
-        here as your NPC (characters left out are kept too). Mapped characters' items
+        `map` gives each character the Let's Roll character it becomes (at most one
+        each), or "" to keep it here as your NPC (characters left out are kept too). Mapped characters' items
         and coins move to their Let's Roll character (a `relink` ledger entry and a
         `relinked` item event; history isn't rewritten). The invite link stops working,
         Let's Roll decides membership from now on, and the game's id finds this party.

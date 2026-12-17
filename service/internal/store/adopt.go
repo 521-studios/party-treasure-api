@@ -52,13 +52,12 @@ func (s *Store) HasPartyData(ctx context.Context, partyID string) (bool, error) 
 	return len(out.Items) > 0, nil
 }
 
-// Adoption is what one Adopt transaction writes.
+// Adoption is what one Adopt transaction writes. Old and OldCharacters are the
+// rows as read: the write requires them unchanged.
 type Adoption struct {
-	Old        model.PartyMeta    // the META as read; the write requires it unchanged
-	Meta       model.PartyMeta    // the META to write (linked, relinking)
-	Characters []model.Character  // every roster row, rewritten (linked_to / npc)
-	Entry      *model.LedgerEntry // the relink coin move, if anyone held coins
-	InviteHash string             // the live invite's hash, deleted with it ("" = none)
+	Old, Meta                 model.PartyMeta
+	OldCharacters, Characters []model.Character // same order
+	InviteHash                string            // "" = no live invite
 }
 
 // maxAdoptRows keeps Adopt inside DynamoDB's 100-item transaction limit.
@@ -68,10 +67,10 @@ const maxAdoptRows = 90
 var ErrTooBig = errors.New("too many characters to adopt in one step")
 
 // Adopt links a stub to its game in one transaction: the GAME# pointer (only if
-// absent), the META (only if unchanged), the roster, the relink ledger entry and
-// the invite's removal. Any lost condition is ErrConflict.
+// absent), the META and every roster row (only if unchanged) and the invite's
+// removal. Any lost condition is ErrConflict.
 func (s *Store) Adopt(ctx context.Context, a Adoption) error {
-	if len(a.Characters)+6 > maxAdoptRows {
+	if len(a.Characters)+4 > maxAdoptRows {
 		return ErrTooBig
 	}
 	id := a.Meta.ID
@@ -79,33 +78,29 @@ func (s *Store) Adopt(ctx context.Context, a Adoption) error {
 	if err != nil {
 		return err
 	}
-	oldMeta, err := withPayload(key(id, metaSK), a.Old)
-	if err != nil {
-		return err
-	}
-	meta, err := withPayload(key(id, metaSK), a.Meta)
-	if err != nil {
-		return err
-	}
 	t := aws.String(s.table)
-	tx := []types.TransactWriteItem{
-		{Put: &types.Put{TableName: t, Item: ptr, ConditionExpression: aws.String("attribute_not_exists(pk)")}},
-		{Put: &types.Put{TableName: t, Item: meta, ConditionExpression: aws.String("payload = :old"),
-			ExpressionAttributeValues: map[string]types.AttributeValue{":old": oldMeta["payload"]}}},
-	}
-	for _, c := range a.Characters {
-		it, err := withPayload(key(id, charSK(c.ID)), c)
+	tx := []types.TransactWriteItem{{Put: &types.Put{TableName: t, Item: ptr, ConditionExpression: aws.String("attribute_not_exists(pk)")}}}
+	put := func(k map[string]types.AttributeValue, old, cur any) error {
+		o, err := withPayload(k, old)
 		if err != nil {
 			return err
 		}
-		tx = append(tx, types.TransactWriteItem{Put: &types.Put{TableName: t, Item: it}})
-	}
-	if a.Entry != nil {
-		it, err := withPayload(key(id, ledgerSK(a.Entry.ID)), *a.Entry)
+		was := o["payload"] // withPayload fills k in place: read it before the next call
+		it, err := withPayload(k, cur)
 		if err != nil {
 			return err
 		}
-		tx = append(tx, types.TransactWriteItem{Put: &types.Put{TableName: t, Item: it, ConditionExpression: aws.String("attribute_not_exists(pk)")}})
+		tx = append(tx, types.TransactWriteItem{Put: &types.Put{TableName: t, Item: it, ConditionExpression: aws.String("payload = :old"),
+			ExpressionAttributeValues: map[string]types.AttributeValue{":old": was}}})
+		return nil
+	}
+	if err := put(key(id, metaSK), a.Old, a.Meta); err != nil {
+		return err
+	}
+	for i, c := range a.Characters {
+		if err := put(key(id, charSK(c.ID)), a.OldCharacters[i], c); err != nil {
+			return err
+		}
 	}
 	if a.InviteHash != "" {
 		tx = append(tx,

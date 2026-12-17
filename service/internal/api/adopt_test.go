@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -130,6 +131,8 @@ func TestAdopt_Refusals(t *testing.T) {
 		if len(body.OpenTrades) != 1 || body.OpenTrades[0] != "T1" {
 			t.Fatalf("body = %s", rec.Body)
 		}
+		want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/trades/T1/cancel", ""), http.StatusOK, "cancel")
+		want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/adopt", `{"game_id":"1","map":{"ez":"2"}}`), http.StatusOK, "adopt once no trade is open")
 	})
 	t.Run("a game with legacy data", func(t *testing.T) {
 		r, _, _ := adoptFixture(t)
@@ -149,7 +152,9 @@ func TestAdopt_Refusals(t *testing.T) {
 		r, _, _ := adoptFixture(t)
 		want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/adopt", `{"game_id":"1","map":{"ez":"99"}}`), http.StatusBadRequest, "map to a character not in the game")
 		want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/adopt", `{"game_id":"1","map":{"zz":""}}`), http.StatusBadRequest, "map a character not in the party")
+		want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/adopt", `{"game_id":"1","map":{"ez":"2","va":"2"}}`), http.StatusBadRequest, "two characters onto one")
 		want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/adopt", `{"game_id":"abc"}`), http.StatusBadRequest, "non-numeric game")
+		want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/adopt", `{"game_id":"1a"}`), http.StatusBadRequest, "game id with a tail")
 	})
 }
 
@@ -168,12 +173,20 @@ func TestAdopt_FreezesWritesUntilRelinkFinishes(t *testing.T) {
 	r, _, st := adoptFixture(t)
 	ctx := context.Background()
 	want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/adopt", `{"game_id":"1","map":{"ez":"2"}}`), http.StatusOK, "adopt")
-	// Simulate an interrupted relink: the sword back on the old owner, relinking set.
+	// Simulate an interrupted relink: the sword back on the old owner, a coin that
+	// raced the link on it too, relinking set.
 	items, _ := st.ListItems(ctx, "S1")
 	if _, err := st.UpdateItem(ctx, "S1", items[0].ID, func(it model.Item) (model.Item, error) { it.Owner = "CHARACTER#ez"; return it, nil }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.UpdateMeta(ctx, "S1", func(m model.PartyMeta) model.PartyMeta { m.Relinking = true; return m }); err != nil {
+	stray := model.LedgerEntry{ID: "STRAY", Kind: model.LedgerAdjust, Allocations: []model.Allocation{{Owner: "CHARACTER#ez", Coins: model.Currency{GP: 2}}}}
+	if err := st.PutLedger(ctx, "S1", stray); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpdateMeta(ctx, "S1", func(m model.PartyMeta) model.PartyMeta {
+		m.Relinking, m.Relink = true, map[string]string{"CHARACTER#ez": "CHARACTER#2"}
+		return m
+	}); err != nil {
 		t.Fatal(err)
 	}
 	rec := do(t, r, http.MethodPost, "/api/party/parties/1/ledger", `{"kind":"adjust","owner":"POOL","coins":{"gp":1},"client_ulid":"L9"}`)
@@ -186,5 +199,71 @@ func TestAdopt_FreezesWritesUntilRelinkFinishes(t *testing.T) {
 	if items, _ = st.ListItems(ctx, "S1"); items[0].Owner != "CHARACTER#2" {
 		t.Fatalf("sword owner after finish = %s", items[0].Owner)
 	}
+	led, _ := st.ListLedger(ctx, "S1")
+	if bal := model.Balances(led); !model.IsZeroCurrency(bal["CHARACTER#ez"]) || bal["CHARACTER#2"] != (model.Currency{GP: 7}) {
+		t.Fatalf("balances after finish = %+v", bal)
+	}
+	if m, _ := st.GetMeta(ctx, "S1"); m.Relinking || m.Relink != nil {
+		t.Fatalf("meta after finish = %+v", m)
+	}
 	want(t, do(t, r, http.MethodPost, "/api/party/parties/1/ledger", `{"kind":"adjust","owner":"POOL","coins":{"gp":1},"client_ulid":"L9"}`), http.StatusCreated, "write after finish")
+}
+
+// Store.Adopt's conditions: one party per game, and META and roster unchanged since the read.
+func TestStoreAdopt_Conditions(t *testing.T) {
+	ctx := context.Background()
+	setup := func(t *testing.T) (*store.Store, store.Adoption) {
+		st := store.New(newMem(), "t")
+		old := model.PartyMeta{ID: "S1", Name: "Crew", GMSub: "7"}
+		if _, _, err := st.CreateParty(ctx, old, "C1"); err != nil {
+			t.Fatal(err)
+		}
+		c, _, err := st.CreateCharacter(ctx, "S1", model.Character{ID: "ez", Name: "Ezren"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		old, _ = st.GetMeta(ctx, "S1")
+		linked := old
+		linked.LetsRollGameID, linked.Relinking = "1", true
+		moved := c
+		moved.NPC = true
+		return st, store.Adoption{Old: old, Meta: linked, OldCharacters: []model.Character{c}, Characters: []model.Character{moved}}
+	}
+	t.Run("game already adopted", func(t *testing.T) {
+		st, a := setup(t)
+		if err := st.Adopt(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+		b := a
+		b.Old, b.Meta.ID = model.PartyMeta{ID: "S2"}, "S2"
+		if _, _, err := st.CreateParty(ctx, b.Old, "C2"); err != nil {
+			t.Fatal(err)
+		}
+		b.Old, _ = st.GetMeta(ctx, "S2")
+		b.OldCharacters, b.Characters = nil, nil
+		if err := st.Adopt(ctx, b); !errors.Is(err, store.ErrConflict) {
+			t.Fatalf("second party for game 1: %v", err)
+		}
+	})
+	t.Run("meta changed", func(t *testing.T) {
+		st, a := setup(t)
+		a.Old.Name = "Stale"
+		if err := st.Adopt(ctx, a); !errors.Is(err, store.ErrConflict) {
+			t.Fatalf("stale meta: %v", err)
+		}
+	})
+	t.Run("character changed", func(t *testing.T) {
+		st, a := setup(t)
+		a.OldCharacters[0].Name = "Stale"
+		if err := st.Adopt(ctx, a); !errors.Is(err, store.ErrConflict) {
+			t.Fatalf("stale character: %v", err)
+		}
+	})
+	t.Run("too big", func(t *testing.T) {
+		st, a := setup(t)
+		a.Characters = make([]model.Character, 90)
+		if err := st.Adopt(ctx, a); !errors.Is(err, store.ErrTooBig) {
+			t.Fatalf("90 characters: %v", err)
+		}
+	})
 }

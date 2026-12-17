@@ -34,32 +34,45 @@ var gameIDRe = regexp.MustCompile(`^[0-9]{1,18}$`)
 // its holdings (relinking), every write but the adopt that finishes it is a 409.
 func (h *handler) followAdoption(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-		id := chi.URLParam(r, "gameID")
-		if gameIDRe.MatchString(id) {
-			party, err := h.cfg.Store.AdoptedParty(ctx, id)
-			switch {
-			case err == nil:
-				setURLParam(r, "gameID", party)
-				id = party
-			case !errors.Is(err, store.ErrNotFound):
-				internalError(w, r, "could not read the party", err)
-				return
-			}
-		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && !strings.HasSuffix(r.URL.Path, "/adopt") {
-			meta, err := h.cfg.Store.GetMeta(ctx, id)
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				internalError(w, r, "could not read the party", err)
-				return
-			}
-			if meta.Relinking {
-				writeJSON(w, http.StatusConflict, errBody("this party is being linked to a Let's Roll game; retry in a moment"))
-				return
-			}
+		id, ok := h.followGame(w, r)
+		if !ok || (isWrite(r) && !strings.HasSuffix(r.URL.Path, "/adopt") && h.relinking(w, r, id)) {
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func isWrite(r *http.Request) bool { return r.Method != http.MethodGet && r.Method != http.MethodHead }
+
+// followGame rewrites an adopted game id in {gameID} to its party's id.
+func (h *handler) followGame(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id := chi.URLParam(r, "gameID")
+	if !gameIDRe.MatchString(id) {
+		return id, true
+	}
+	party, err := h.cfg.Store.AdoptedParty(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		return id, true
+	}
+	if err != nil {
+		internalError(w, r, "could not read the party", err)
+		return "", false
+	}
+	setURLParam(r, "gameID", party)
+	return party, true
+}
+
+// relinking writes the 409 (or a 500) and reports true when the party is mid-relink.
+func (h *handler) relinking(w http.ResponseWriter, r *http.Request, id string) bool {
+	meta, err := h.cfg.Store.GetMeta(r.Context(), id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		internalError(w, r, "could not read the party", err)
+		return true
+	}
+	if meta.Relinking {
+		writeJSON(w, http.StatusConflict, errBody("this party is being linked to a Let's Roll game; retry in a moment"))
+	}
+	return meta.Relinking
 }
 
 func setURLParam(r *http.Request, name, value string) {
@@ -73,7 +86,7 @@ func setURLParam(r *http.Request, name, value string) {
 
 type adoptionCharacter struct {
 	characterView
-	Suggested string `json:"suggested,omitempty"` // a lets-roll character id that matches by player and name
+	Suggested string `json:"suggested,omitempty"`
 }
 
 type letsRollCharacter struct {
@@ -83,11 +96,10 @@ type letsRollCharacter struct {
 }
 
 type adoptionView struct {
-	Game       letsroll.Game       `json:"game"`
-	Characters []adoptionCharacter `json:"characters"`
-	LetsRoll   []letsRollCharacter `json:"lets_roll_characters"`
-	// Players who hold a stub character but aren't in the game: they lose access.
-	LosingAccess []string `json:"losing_access"` // the stub character names
+	Game         letsroll.Game       `json:"game"`
+	Characters   []adoptionCharacter `json:"characters"`
+	LetsRoll     []letsRollCharacter `json:"lets_roll_characters"`
+	LosingAccess []string            `json:"losing_access"`
 }
 
 // adoptCheck is what both adoption routes verify first: the party is an
@@ -131,19 +143,33 @@ func (h *handler) adoptCheck(w http.ResponseWriter, r *http.Request, gameID stri
 	if meta.LetsRollGameID == gameID { // a retry of this adoption: let it finish
 		return meta, game, members, true
 	}
-	if other, err := h.cfg.Store.AdoptedParty(ctx, gameID); err == nil && other != partyID {
-		return fail(http.StatusConflict, "that game already has a Party Treasure party")
-	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
-		internalError(w, r, "could not read the game's party", err)
+	if !h.gameFree(w, r, gameID, partyID) {
 		return model.PartyMeta{}, letsroll.Game{}, nil, false
-	}
-	if has, err := h.cfg.Store.HasPartyData(ctx, gameID); err != nil {
-		internalError(w, r, "could not read the game's party", err)
-		return model.PartyMeta{}, letsroll.Game{}, nil, false
-	} else if has {
-		return fail(http.StatusConflict, "that game already has treasure in Party Treasure")
 	}
 	return meta, game, members, true
+}
+
+// gameFree checks one party per game: no other party has adopted it and its
+// legacy partition is empty. It writes the response when it isn't.
+func (h *handler) gameFree(w http.ResponseWriter, r *http.Request, gameID, partyID string) bool {
+	other, err := h.cfg.Store.AdoptedParty(r.Context(), gameID)
+	switch {
+	case err == nil && other != partyID:
+		writeJSON(w, http.StatusConflict, errBody("that game already has a Party Treasure party"))
+		return false
+	case err != nil && !errors.Is(err, store.ErrNotFound):
+		internalError(w, r, "could not read the game's party", err)
+		return false
+	}
+	has, err := h.cfg.Store.HasPartyData(r.Context(), gameID)
+	if err != nil {
+		internalError(w, r, "could not read the game's party", err)
+		return false
+	}
+	if has {
+		writeJSON(w, http.StatusConflict, errBody("that game already has treasure in Party Treasure"))
+	}
+	return !has
 }
 
 func sameName(a, b string) bool { return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b)) }
@@ -173,17 +199,7 @@ func (h *handler) getAdoption(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, c := range chars {
-		ac := adoptionCharacter{characterView: viewCharacter(c, sub)}
-		inGame := false
-		for _, m := range members {
-			if c.OwnerSub == "" || !m.Is(c.OwnerSub) {
-				continue
-			}
-			inGame = true
-			if m.CharacterID != 0 && sameName(m.CharacterName, c.Name) {
-				ac.Suggested = strconv.Itoa(m.CharacterID)
-			}
-		}
+		ac, inGame := propose(c, members, sub)
 		if c.OwnerSub != "" && !inGame {
 			out.LosingAccess = append(out.LosingAccess, c.Name)
 		}
@@ -192,11 +208,27 @@ func (h *handler) getAdoption(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// adopt links the stub to the game, then moves the mapped characters' items.
+// propose suggests the game character c's player plays under c's name, and
+// reports whether c's player is in the game at all.
+func propose(c model.Character, members []letsroll.Member, sub string) (adoptionCharacter, bool) {
+	ac := adoptionCharacter{characterView: viewCharacter(c, sub)}
+	inGame := false
+	for _, m := range members {
+		if c.OwnerSub == "" || !m.Is(c.OwnerSub) {
+			continue
+		}
+		inGame = true
+		if m.CharacterID != 0 && sameName(m.CharacterName, c.Name) {
+			ac.Suggested = strconv.Itoa(m.CharacterID)
+		}
+	}
+	return ac, inGame
+}
+
+// adopt links the stub to the game, then moves the mapped characters' holdings.
 // Body: { game_id, map: { <stub character id>: <lets-roll character id or ""> } }.
 // A re-POST for the same game finishes an adoption a failure interrupted.
 func (h *handler) adopt(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
 	var in struct {
 		GameID string            `json:"game_id"`
 		Map    map[string]string `json:"map"`
@@ -209,112 +241,144 @@ func (h *handler) adopt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if meta.LetsRollGameID == "" {
-		chars, err := h.cfg.Store.ListCharacters(ctx, meta.ID)
-		if err != nil {
-			internalError(w, r, "could not read the roster", err)
-			return
-		}
-		inGame := map[string]bool{}
-		for _, m := range members {
-			if m.CharacterID != 0 {
-				inGame[strconv.Itoa(m.CharacterID)] = true
-			}
-		}
-		relink := map[string]string{}
-		known := map[string]bool{}
-		for i, c := range chars {
-			known[c.ID] = true
-			to := in.Map[c.ID]
-			if to != "" && !inGame[to] {
-				writeJSON(w, http.StatusBadRequest, errBody("character "+c.ID+" maps to a character that isn't in that game"))
-				return
-			}
-			if to == "" { // stays here as the GM's
-				chars[i].NPC, chars[i].OwnerSub = true, ""
-				continue
-			}
-			chars[i].LinkedTo, chars[i].OwnerSub = to, ""
-			relink[c.Owner()] = "CHARACTER#" + to
-		}
-		for id := range in.Map {
-			if !known[id] {
-				writeJSON(w, http.StatusBadRequest, errBody("no character "+id+" in this party"))
-				return
-			}
-		}
-		if open := h.openTrades(w, r, meta.ID); open == nil {
-			return
-		} else if len(open) > 0 {
-			writeJSON(w, http.StatusConflict, map[string]any{"error": "resolve the open trades first", "open_trades": open})
-			return
-		}
-		ledger, err := h.cfg.Store.ListLedger(ctx, meta.ID)
-		if err != nil {
-			internalError(w, r, "could not read the ledger", err)
-			return
-		}
-		now := time.Now().UTC()
-		var entry *model.LedgerEntry
-		if e, ok := model.RelinkEntry(model.Balances(ledger), relink, ulid.New(), now); ok {
-			entry = &e
-		}
-		hash := ""
-		if inv, err := h.cfg.Store.GetInvite(ctx, meta.ID); err == nil {
-			hash = inv.Hash
-		} else if !errors.Is(err, store.ErrNotFound) {
-			internalError(w, r, "could not read the invite", err)
-			return
-		}
-		next := meta
-		next.LetsRollGameID, next.Relink, next.Relinking = in.GameID, relink, true
-		// ponytail: a legacy party's very first write landing between HasPartyData and
-		// this transaction isn't conditioned against; close it with a GAME# ConditionCheck
-		// in the legacy write transactions if it ever matters (architect, 2026-12-17).
-		err = h.cfg.Store.Adopt(ctx, store.Adoption{Old: meta, Meta: next, Characters: chars, Entry: entry, InviteHash: hash})
-		switch {
-		case errors.Is(err, store.ErrConflict):
-			writeJSON(w, http.StatusConflict, errBody("the party or the game changed; reload and retry"))
-			return
-		case errors.Is(err, store.ErrTooBig):
-			writeJSON(w, http.StatusConflict, errBody("too many characters to link in one step"))
-			return
-		case err != nil:
-			internalError(w, r, "could not link the party", err)
+		next, ok := h.link(w, r, meta, members, in.GameID, in.Map)
+		if !ok {
 			return
 		}
 		meta = next
 	}
 	if meta.Relinking {
-		if err := h.relinkItems(r, meta); err != nil {
-			internalError(w, r, "could not move every item; retry to finish", err)
+		err := h.finishRelink(r, meta)
+		if errors.Is(err, store.ErrConflict) {
+			writeJSON(w, http.StatusConflict, errBody("the party changed while linking; retry to finish"))
+			return
+		}
+		if err != nil {
+			internalError(w, r, "could not move everything; retry to finish", err)
 			return
 		}
 	}
 	writeJSON(w, http.StatusOK, partyView{ID: meta.ID, Name: meta.Name, AmGM: true, LetsRollGameID: meta.LetsRollGameID})
 }
 
-// relinkItems moves every item a mapped character holds to its lets-roll
-// character, then marks the adoption done. Each move is its own conditional
-// write, so a retry after a failure only moves what's left.
-func (h *handler) relinkItems(r *http.Request, meta model.PartyMeta) error {
+// plan turns the GM's map into the rewritten roster and the old→new owner map,
+// or a 400 message.
+func plan(chars []model.Character, members []letsroll.Member, m map[string]string) ([]model.Character, map[string]string, string) {
+	inGame := map[string]bool{}
+	for _, mb := range members {
+		if mb.CharacterID != 0 {
+			inGame[strconv.Itoa(mb.CharacterID)] = true
+		}
+	}
+	known := map[string]bool{}
+	for _, c := range chars {
+		known[c.ID] = true
+	}
+	taken := map[string]bool{}
+	for id, to := range m {
+		switch {
+		case !known[id]:
+			return nil, nil, "no character " + id + " in this party"
+		case to == "":
+		case !inGame[to]:
+			return nil, nil, "character " + id + " maps to a character that isn't in that game"
+		case taken[to]:
+			return nil, nil, "two characters map to Let's Roll character " + to
+		}
+		taken[to] = true
+	}
+	out := make([]model.Character, len(chars))
+	relink := map[string]string{}
+	for i, c := range chars {
+		c.OwnerSub = ""
+		if to := m[c.ID]; to != "" {
+			c.LinkedTo = to
+			relink[c.Owner()] = "CHARACTER#" + to
+		} else {
+			c.NPC = true
+		}
+		out[i] = c
+	}
+	return out, relink, ""
+}
+
+// link is adoption's one transaction: it writes the response on failure.
+func (h *handler) link(w http.ResponseWriter, r *http.Request, meta model.PartyMeta, members []letsroll.Member, gameID string, m map[string]string) (model.PartyMeta, bool) {
 	ctx := r.Context()
-	items, err := h.cfg.Store.ListItems(ctx, meta.ID)
+	chars, err := h.cfg.Store.ListCharacters(ctx, meta.ID)
+	if err != nil {
+		internalError(w, r, "could not read the roster", err)
+		return meta, false
+	}
+	next, relink, bad := plan(chars, members, m)
+	if bad != "" {
+		writeJSON(w, http.StatusBadRequest, errBody(bad))
+		return meta, false
+	}
+	if open := h.openTrades(w, r, meta.ID); open == nil {
+		return meta, false
+	} else if len(open) > 0 {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "resolve the open trades first", "open_trades": open})
+		return meta, false
+	}
+	hash := ""
+	if inv, err := h.cfg.Store.GetInvite(ctx, meta.ID); err == nil {
+		hash = inv.Hash
+	} else if !errors.Is(err, store.ErrNotFound) {
+		internalError(w, r, "could not read the invite", err)
+		return meta, false
+	}
+	linked := meta
+	linked.LetsRollGameID, linked.Relink, linked.Relinking = gameID, relink, true
+	// ponytail: a legacy party's very first write landing between HasPartyData and
+	// this transaction isn't conditioned against; close it with a GAME# ConditionCheck
+	// in the legacy write transactions if it ever matters (architect, 2026-12-17).
+	err = h.cfg.Store.Adopt(ctx, store.Adoption{Old: meta, Meta: linked, OldCharacters: chars, Characters: next, InviteHash: hash})
+	switch {
+	case errors.Is(err, store.ErrConflict):
+		writeJSON(w, http.StatusConflict, errBody("the party or the game changed; reload and retry"))
+	case errors.Is(err, store.ErrTooBig):
+		writeJSON(w, http.StatusConflict, errBody("too many characters to link in one step"))
+	case err != nil:
+		internalError(w, r, "could not link the party", err)
+	default:
+		return linked, true
+	}
+	return meta, false
+}
+
+// finishRelink runs once the party is frozen (relinking): it moves the mapped
+// characters' coins, then their items, then unfreezes. Coins move after the
+// freeze so a write racing the link can't leave a balance behind; each step
+// re-reads, so a retry moves only what's left.
+// ponytail: a write that passed followAdoption just before the link committed can
+// still land after the coin move; a later re-POST of adopt sweeps it (balances
+// re-read), so add a "sweep" button only if that's ever seen.
+func (h *handler) finishRelink(r *http.Request, meta model.PartyMeta) error {
+	ctx := r.Context()
+	ledger, err := h.cfg.Store.ListLedger(ctx, meta.ID)
 	if err != nil {
 		return err
 	}
 	now := time.Now().UTC()
+	if e, ok := model.RelinkEntry(model.Balances(ledger), meta.Relink, ulid.New(), now); ok {
+		if err := h.cfg.Store.PutLedger(ctx, meta.ID, e); err != nil {
+			return err
+		}
+	}
+	items, err := h.cfg.Store.ListItems(ctx, meta.ID)
+	if err != nil {
+		return err
+	}
 	for _, it := range items {
-		to, ok := meta.Relink[it.Owner]
-		if !ok {
+		if _, ok := meta.Relink[it.Owner]; !ok {
 			continue
 		}
-		from := it.Owner
 		_, err := h.cfg.Store.UpdateItem(ctx, meta.ID, it.ID, func(cur model.Item) (model.Item, error) {
-			if cur.Owner != from { // moved since the read: another retry did it
-				return cur, nil
+			if to, ok := meta.Relink[cur.Owner]; ok {
+				cur.History = append(cur.History, model.ItemEvent{At: now, Kind: "relinked", Note: cur.Owner + " → " + to})
+				cur.Owner = to
 			}
-			cur.Owner = to
-			cur.History = append(cur.History, model.ItemEvent{At: now, Kind: "relinked", Note: from + " → " + to})
 			return cur, nil
 		})
 		if err != nil {
@@ -322,7 +386,7 @@ func (h *handler) relinkItems(r *http.Request, meta model.PartyMeta) error {
 		}
 	}
 	_, err = h.cfg.Store.UpdateMeta(ctx, meta.ID, func(m model.PartyMeta) model.PartyMeta {
-		m.Relinking = false
+		m.Relinking, m.Relink = false, nil
 		return m
 	})
 	return err
