@@ -321,7 +321,7 @@ func (v *Verifier) Middleware(next http.Handler) http.Handler {
 			}
 			if !ok {
 				w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="`+need[0]+`"`)
-				writeJSON(w, http.StatusForbidden, "token lacks scope "+need[0])
+				writeJSON(w, http.StatusForbidden, "this API token needs the "+need[0]+" scope")
 				return
 			}
 		}
