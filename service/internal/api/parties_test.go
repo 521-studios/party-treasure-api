@@ -183,7 +183,9 @@ func TestLinkedParty_AsksLetsRollAboutItsGame(t *testing.T) {
 	if len(asked) != 1 || asked[0] != "/api/v1/games/77" {
 		t.Fatalf("lets-roll asked %v, want /api/v1/games/77", asked)
 	}
-	want(t, do(t, r, http.MethodGet, "/api/party/parties/S1/characters", ""), http.StatusConflict, "linked roster")
+	// A linked (adopted) party lists its local rows: leftover NPCs and old names.
+	want(t, do(t, r, http.MethodGet, "/api/party/parties/S1/characters", ""), http.StatusOK, "linked party's local rows")
+	want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/characters", `{"name":"X","client_ulid":"x"}`), http.StatusConflict, "add to a linked roster")
 	if list := decodeAs[[]partyView](t, do(t, r, http.MethodGet, "/api/party/parties", "")); len(list) != 0 {
 		t.Fatalf("linked party listed as a stub: %+v", list)
 	}

@@ -30,10 +30,12 @@ type characterView struct {
 	Claimed bool   `json:"claimed"` // a player plays it; false = an NPC or unclaimed
 	Mine    bool   `json:"mine"`
 	NPC     bool   `json:"npc"`
+	// LinkedTo: the lets-roll character this one became when the party was adopted.
+	LinkedTo string `json:"linked_to,omitempty"`
 }
 
 func viewCharacter(c model.Character, sub string) characterView {
-	return characterView{ID: c.ID, Owner: c.Owner(), Name: c.Name, Claimed: c.OwnerSub != "", Mine: sub != "" && c.OwnerSub == sub, NPC: c.NPC}
+	return characterView{ID: c.ID, Owner: c.Owner(), Name: c.Name, Claimed: c.OwnerSub != "", Mine: sub != "" && c.OwnerSub == sub, NPC: c.NPC, LinkedTo: c.LinkedTo}
 }
 
 type createInput struct {
@@ -119,8 +121,10 @@ func stubOnly(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+// listCharacters is a stub's roster, or an adopted party's local rows: its NPCs
+// and, by linked_to, the old characters history still names.
 func (h *handler) listCharacters(w http.ResponseWriter, r *http.Request) {
-	if !stubOnly(w, r) {
+	if !accessFrom(r.Context()).adopted && !stubOnly(w, r) {
 		return
 	}
 	cs, err := h.cfg.Store.ListCharacters(r.Context(), chi.URLParam(r, "gameID"))

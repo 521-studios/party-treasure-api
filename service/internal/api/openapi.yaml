@@ -264,6 +264,79 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
 
+  /api/party/parties/{gameID}/adoption:
+    parameters: [{ $ref: "#/components/parameters/gameID" }]
+    get:
+      tags: [parties]
+      summary: Propose linking this party to a Let's Roll game (GM)
+      description: |
+        For a party with no Let's Roll game. You must be the GM of both, and the game
+        must have no Party Treasure party yet (409 otherwise). `suggested` is the
+        game's character the same player plays under the same name. `losing_access`
+        names characters whose player isn't in the game: after linking, Let's Roll
+        decides who's a member, so they can no longer see the party.
+      x-scopes: [pt.read]
+      parameters:
+        - { name: game_id, in: query, required: true, schema: { type: string, pattern: "^[0-9]{1,18}$" } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [game, characters, lets_roll_characters, losing_access]
+                properties:
+                  game: { type: object, properties: { id: { type: integer }, name: { type: string }, am_gm: { type: boolean } } }
+                  characters:
+                    type: array
+                    items:
+                      allOf:
+                        - { $ref: "#/components/schemas/Character" }
+                        - { type: object, properties: { suggested: { type: string, description: A Let's Roll character id } } }
+                  lets_roll_characters:
+                    type: array
+                    items: { type: object, required: [id, name], properties: { id: { type: string }, name: { type: string }, player: { type: string } } }
+                  losing_access: { type: array, items: { type: string } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/LetsRollDown" }
+
+  /api/party/parties/{gameID}/adopt:
+    parameters: [{ $ref: "#/components/parameters/gameID" }]
+    post:
+      tags: [parties]
+      summary: Link this party to a Let's Roll game (GM; one-way)
+      description: |
+        `map` gives each character the Let's Roll character it becomes (at most one
+        each), or "" to keep it here as your NPC (characters left out are kept too). Mapped characters' items
+        and coins move to their Let's Roll character (a `relink` ledger entry and a
+        `relinked` item event; history isn't rewritten). The invite link stops working,
+        Let's Roll decides membership from now on, and the game's id finds this party.
+        Refused (409) while trades are open (`open_trades` lists them) or if the game
+        already has a party. While items are moving, other writes to the party answer
+        409; if this call fails part-way, call it again with the same `game_id` to finish.
+      x-scopes: [pt.write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [game_id]
+              properties:
+                game_id: { type: string, pattern: "^[0-9]{1,18}$" }
+                map: { type: object, additionalProperties: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/Party" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/LetsRollDown" }
+
   /api/party/invites/lookup:
     post:
       tags: [parties]
@@ -687,6 +760,7 @@ components:
         claimed: { type: boolean, description: A player plays this character. False for an NPC or an unclaimed placeholder. }
         mine: { type: boolean, description: You play this character. }
         npc: { type: boolean, description: "The GM's character: an invite link never offers it." }
+        linked_to: { type: string, description: "On an adopted party: the Let's Roll character this one became. Its holdings moved there; the row stays so history can name it." }
     InviteToken: { type: string, pattern: "^[A-Za-z0-9_-]{43}$", description: "An invite token. Secret: keep it out of URLs and logs." }
     Invite:
       type: object
@@ -794,7 +868,7 @@ components:
       required: [id, kind, coins, at]
       properties:
         id: { type: string }
-        kind: { type: string, enum: [release, sale, split, assign, adjust, trade] }
+        kind: { type: string, enum: [release, sale, split, assign, adjust, trade, relink], description: "relink: adoption moved each mapped character's balance to its Let's Roll character" }
         coins: { $ref: "#/components/schemas/Currency" }
         allocations:
           type: array

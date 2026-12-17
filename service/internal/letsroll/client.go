@@ -54,6 +54,9 @@ type Member struct {
 	UserID      int    `json:"user_id"`
 	PrincipalID string `json:"principal_id"` // auth-service sub; "" from older lets-roll
 	CharacterID int    `json:"character_id"`
+	// For display and adoption's name match only; never for authorization.
+	CharacterName string `json:"character_name"`
+	Username      string `json:"username"`
 }
 
 // Is reports whether the verified token subject is this member's user. It
