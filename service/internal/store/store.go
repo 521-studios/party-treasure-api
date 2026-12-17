@@ -423,7 +423,12 @@ func (s *Store) ListLedger(ctx context.Context, gameID string) ([]model.LedgerEn
 		}
 		entries = append(entries, e)
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })
+	sort.Slice(entries, func(i, j int) bool { // by time: EB release ids aren't time-ordered
+		if !entries[i].At.Equal(entries[j].At) {
+			return entries[i].At.Before(entries[j].At)
+		}
+		return entries[i].ID < entries[j].ID
+	})
 	return entries, nil
 }
 

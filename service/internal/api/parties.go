@@ -21,6 +21,7 @@ type partyView struct {
 	Name           string `json:"name"`
 	AmGM           bool   `json:"am_gm"`
 	LetsRollGameID string `json:"lets_roll_game_id,omitempty"` // absent on a stub
+	Relinking      bool   `json:"relinking,omitempty"`         // a link that hasn't finished: the GM re-POSTs /adopt
 }
 
 type characterView struct {
@@ -109,7 +110,7 @@ func (h *handler) listParties(w http.ResponseWriter, r *http.Request) {
 // getParty describes one party to a member: its name and whether they're GM.
 func (h *handler) getParty(w http.ResponseWriter, r *http.Request) {
 	a := accessFrom(r.Context())
-	writeJSON(w, http.StatusOK, partyView{ID: chi.URLParam(r, "gameID"), Name: a.name, AmGM: a.gm, LetsRollGameID: a.gameID})
+	writeJSON(w, http.StatusOK, partyView{ID: chi.URLParam(r, "gameID"), Name: a.name, AmGM: a.gm, LetsRollGameID: a.gameID, Relinking: a.relinking})
 }
 
 // stubOnly refuses roster routes on a party whose roster lives in lets-roll.

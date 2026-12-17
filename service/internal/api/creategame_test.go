@@ -172,7 +172,13 @@ func TestCreateGame_FinishesAnInterruptedLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	lastCreate.calls = 0
+	if got := do(t, r, http.MethodGet, "/api/party/parties/S1", "").Body.String(); !strings.Contains(got, `"relinking":true`) {
+		t.Fatalf("party view mid-relink = %s, want relinking:true", got)
+	}
 	want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/lets-roll-game", ""), http.StatusOK, "finish via create")
+	if got := do(t, r, http.MethodGet, "/api/party/parties/S1", "").Body.String(); strings.Contains(got, "relinking") {
+		t.Fatalf("party view after finish = %s, want no relinking", got)
+	}
 	if items, _ = st.ListItems(ctx, "S1"); items[0].Owner != to {
 		t.Fatalf("sword owner after finish = %s, want %s", items[0].Owner, to)
 	}

@@ -20,12 +20,13 @@ import (
 
 // partyAccess is what the caller may do in a party, resolved once per request.
 type partyAccess struct {
-	gm      bool
-	name    string
-	stub    bool            // PT holds the roster (no lets-roll game)
-	owned   map[string]bool // stub: the CHARACTER#<id> owners the caller plays
-	gameID  string          // lets-roll: the game to ask about membership
-	adopted bool            // a former stub: lets-roll's roster, plus its local rows (NPCs, old names)
+	gm        bool
+	name      string
+	stub      bool            // PT holds the roster (no lets-roll game)
+	owned     map[string]bool // stub: the CHARACTER#<id> owners the caller plays
+	gameID    string          // lets-roll: the game to ask about membership
+	adopted   bool            // a former stub: lets-roll's roster, plus its local rows (NPCs, old names)
+	relinking bool            // adopted, but its move into the game hasn't finished
 }
 
 type accessCtxKey struct{}
@@ -92,7 +93,7 @@ func (h *handler) resolveParty(w http.ResponseWriter, r *http.Request) (partyAcc
 	if meta.Name != "" {
 		game.Name = meta.Name
 	}
-	return partyAccess{gm: game.AmGM, name: game.Name, gameID: gameID, adopted: meta.LetsRollGameID != ""}, true
+	return partyAccess{gm: game.AmGM, name: game.Name, gameID: gameID, adopted: meta.LetsRollGameID != "", relinking: meta.Relinking}, true
 }
 
 func withAccess(ctx context.Context, a partyAccess) context.Context {
