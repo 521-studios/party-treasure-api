@@ -81,7 +81,7 @@ the stub to it, one-way. One transaction writes the `GAME#` pointer (only if abs
 if the game's legacy partition holds data), sets META `lets_roll_game_id` + `relinking`,
 marks mapped `CHAR#` rows `linked_to` (unmapped become NPCs; all conditioned unchanged) and
 deletes the invite. Then, frozen, `finishRelink` appends a `relink` ledger entry for the
-mapped owners' current balances (id = META `relink_id` + a hash of the move, so racing
+mapped owners' current balances (id = META `relink_id` + a hash of the move and ledger length, so racing
 finishers conflict instead of moving coins twice) and moves each mapped item with a `relinked` event, then
 clears `relinking`: `followAdoption` 409s every other write meanwhile, and re-POSTing
 adopt finishes it. `followAdoption` also rewrites an adopted game id in

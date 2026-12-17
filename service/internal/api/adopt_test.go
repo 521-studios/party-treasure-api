@@ -323,3 +323,17 @@ func TestAdopt_SecondFinisherCannotMoveCoinsTwice(t *testing.T) {
 		t.Fatalf("balances = %+v", bal)
 	}
 }
+
+// A later sweep that repeats an earlier move's amounts still gets its own key,
+// or its write would conflict forever and the party would never unfreeze.
+func TestRelinkEntry_LaterSweepGetsItsOwnID(t *testing.T) {
+	meta := model.PartyMeta{RelinkID: "R", Relink: map[string]string{"CHARACTER#ez": "CHARACTER#2"}}
+	five := model.LedgerEntry{ID: "A", Allocations: []model.Allocation{{Owner: "CHARACTER#ez", Coins: model.Currency{GP: 5}}}}
+	first, _ := relinkEntry(meta, []model.LedgerEntry{five}, time.Now())
+	stray := five
+	stray.ID = "Z"
+	again, ok := relinkEntry(meta, []model.LedgerEntry{five, first, stray}, time.Now())
+	if !ok || again.ID == first.ID {
+		t.Fatalf("sweep id %q, first %q", again.ID, first.ID)
+	}
+}

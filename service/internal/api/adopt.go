@@ -396,14 +396,19 @@ func (h *handler) finishRelink(r *http.Request, meta model.PartyMeta) error {
 }
 
 // relinkEntry is the coin move for the balances in ledger. Its id is the adoption's
-// RelinkID plus a hash of the move, so two finishers computing the same move write
-// the same key and the second conflicts instead of moving the coins twice.
+// RelinkID plus a hash of the move and the ledger it was read from, so two
+// finishers computing the same move write the same key and the second conflicts
+// instead of moving the coins twice.
 func relinkEntry(meta model.PartyMeta, ledger []model.LedgerEntry, now time.Time) (model.LedgerEntry, bool) {
 	e, ok := model.RelinkEntry(model.Balances(ledger), meta.Relink, "", now)
 	if !ok {
 		return e, false
 	}
-	b, _ := json.Marshal(e.Allocations)
+	// The ledger is append-only: its length tells a later sweep from a racing twin.
+	b, _ := json.Marshal(struct {
+		N     int
+		Moves []model.Allocation
+	}{len(ledger), e.Allocations})
 	sum := sha256.Sum256(b)
 	e.ID = meta.RelinkID + "-" + hex.EncodeToString(sum[:4])
 	return e, true
