@@ -89,6 +89,7 @@ func (h *handler) routes(r chi.Router, bearer func(http.Handler) http.Handler) {
 			// Adoption into a lets-roll game (32oq.3): propose a mapping, then link.
 			r.With(h.requireGM).Get("/adoption", h.getAdoption)
 			r.With(h.requireGM).Post("/adopt", h.adopt)
+			r.With(h.requireGM).Post("/lets-roll-game", h.createGame)
 
 			// Item lifecycle mutations (assign/for_sale/status/identify) are GM-only.
 			r.With(h.requireGM).Patch("/items/{itemID}", h.updateItem)

@@ -100,6 +100,22 @@ resource "aws_iam_role_policy" "dynamo" {
   policy = data.aws_iam_policy_document.dynamo.json
 }
 
+# 32oq.5: PT's auth-service client credentials (written by 521-auth), for its
+# lr:create-game service token. Read only when the issuer isn't lets-roll (see
+# internal/api/config.go). Secrets Manager appends a random 6-char suffix to the ARN.
+data "aws_iam_policy_document" "auth_client_secret" {
+  statement {
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = ["arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:auth-service/${var.env}/clients/party-treasure-${var.env}-??????"]
+  }
+}
+
+resource "aws_iam_role_policy" "auth_client_secret" {
+  name   = "${local.name}-auth-client-secret"
+  role   = aws_iam_role.lambda.id
+  policy = data.aws_iam_policy_document.auth_client_secret.json
+}
+
 # ─── Lambda ──────────────────────────────────────────────────────────────────
 resource "aws_cloudwatch_log_group" "api" {
   name              = "/aws/lambda/${local.name}"

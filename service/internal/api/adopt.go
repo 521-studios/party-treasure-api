@@ -34,15 +34,20 @@ var gameIDRe = regexp.MustCompile(`^[0-9]{1,18}$`)
 // that was adopted is rewritten to its party's id, so every lookup by game finds
 // the one party (the pointer first, then the legacy id). Stub ids are ULIDs and
 // never look like game ids, so they cost no read. While a party is still moving
-// its holdings (relinking), every write but the adopt that finishes it is a 409.
+// its holdings (relinking), every write but the two that finish it is a 409.
 func (h *handler) followAdoption(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, ok := h.followGame(w, r)
-		if !ok || (isWrite(r) && !strings.HasSuffix(r.URL.Path, "/adopt") && h.relinking(w, r, id)) {
+		if !ok || (isWrite(r) && !finishesLink(r) && h.relinking(w, r, id)) {
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// finishesLink: the two routes that may finish an interrupted link.
+func finishesLink(r *http.Request) bool {
+	return strings.HasSuffix(r.URL.Path, "/adopt") || strings.HasSuffix(r.URL.Path, "/lets-roll-game")
 }
 
 func isWrite(r *http.Request) bool { return r.Method != http.MethodGet && r.Method != http.MethodHead }
@@ -239,12 +244,18 @@ func (h *handler) adopt(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &in) {
 		return
 	}
-	meta, _, members, ok := h.adoptCheck(w, r, in.GameID)
+	h.adoptInto(w, r, in.GameID, in.Map)
+}
+
+// adoptInto is adopt after its body: link the stub to gameID by m, or finish an
+// interrupted link, and write the adopted party.
+func (h *handler) adoptInto(w http.ResponseWriter, r *http.Request, gameID string, m map[string]string) {
+	meta, _, members, ok := h.adoptCheck(w, r, gameID)
 	if !ok {
 		return
 	}
 	if meta.LetsRollGameID == "" {
-		next, ok := h.link(w, r, meta, members, in.GameID, in.Map)
+		next, ok := h.link(w, r, meta, members, gameID, m)
 		if !ok {
 			return
 		}
@@ -430,4 +441,68 @@ func (h *handler) openTrades(w http.ResponseWriter, r *http.Request, partyID str
 	}
 	sort.Strings(open)
 	return open
+}
+
+// createGame is "Create a Let's Roll game from this party" (32oq.5): lets-roll
+// creates a game the GM runs with one character per stub character, and the
+// stub is adopted into it, each character mapped to its copy. Players' characters
+// are held for them in lets-roll until they join it, so they lose this party until
+// then. Retry-safe: lets-roll replays the game for this party's id, and an
+// interrupted link finishes as adopt's does.
+func (h *handler) createGame(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	meta, err := h.cfg.Store.GetMeta(ctx, chi.URLParam(r, "gameID"))
+	if errors.Is(err, store.ErrNotFound) {
+		writeJSON(w, http.StatusConflict, errBody("this party is already a Let's Roll game"))
+		return
+	}
+	if err != nil {
+		internalError(w, r, "could not read the party", err)
+		return
+	}
+	if meta.LetsRollGameID != "" { // linked, or a link to finish
+		h.adoptInto(w, r, meta.LetsRollGameID, nil)
+		return
+	}
+	// Fail before lets-roll makes a game the link would then refuse.
+	if open := h.openTrades(w, r, meta.ID); open == nil {
+		return
+	} else if len(open) > 0 {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "resolve the open trades first", "open_trades": open})
+		return
+	}
+	chars, err := h.cfg.Store.ListCharacters(ctx, meta.ID)
+	if err != nil {
+		internalError(w, r, "could not read the roster", err)
+		return
+	}
+	in := letsroll.NewGame{Name: meta.Name, SourcePartyID: meta.ID, Characters: []letsroll.NewCharacter{}}
+	known := map[string]bool{}
+	for _, c := range chars {
+		in.Characters = append(in.Characters, letsroll.NewCharacter{Name: c.Name, OwnerSub: c.OwnerSub, SourceCharacterID: c.ID})
+		known[c.ID] = true
+	}
+	game, err := h.cfg.LetsRoll.CreateGame(ctx, auth.RawToken(ctx), in)
+	var invalid *letsroll.InvalidError
+	switch {
+	case errors.As(err, &invalid):
+		writeJSON(w, http.StatusBadRequest, errBody("Let's Roll refused the game: "+invalid.Message))
+		return
+	case errors.Is(err, letsroll.ErrForbidden):
+		writeJSON(w, http.StatusForbidden, errBody("Let's Roll refused to create the game"))
+		return
+	case err != nil:
+		slog.ErrorContext(ctx, "lets-roll create game failed", "party", meta.ID, "error", err)
+		writeJSON(w, http.StatusBadGateway, errBody("could not reach Let's Roll"))
+		return
+	}
+	// ponytail: a replayed game (a retry) has the roster of the first try; a
+	// character added since isn't in it and stays here as an NPC.
+	m := map[string]string{}
+	for _, c := range game.Characters {
+		if known[c.SourceCharacterID] {
+			m[c.SourceCharacterID] = strconv.Itoa(c.ID)
+		}
+	}
+	h.adoptInto(w, r, strconv.Itoa(game.Game.ID), m)
 }

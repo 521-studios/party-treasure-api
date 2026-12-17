@@ -2,6 +2,7 @@ package letsroll
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -118,5 +119,41 @@ func TestGet_CapsTheBody(t *testing.T) {
 	defer srv.Close()
 	if _, err := New(srv.URL).FetchMembers(context.Background(), "t", "3"); err == nil {
 		t.Fatal("an over-cap roster decoded; want an error")
+	}
+}
+
+type fakeService struct{}
+
+func (fakeService) Token(context.Context) (string, error) { return "svc", nil }
+
+func TestCreateGame_ServiceTokenSendsBothProofs(t *testing.T) {
+	var authz, svc, access string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authz, svc, access = r.Header.Get("Authorization"), r.Header.Get("X-Service-Token"), r.Header.Get("X-Access-Token")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"game":{"id":3},"characters":[{"id":9,"source_character_id":null},{"id":10,"source_character_id":"ez"}]}`))
+	}))
+	defer srv.Close()
+	c := New(srv.URL)
+	c.Service = fakeService{}
+	got, err := c.CreateGame(context.Background(), "user", NewGame{Name: "Crew"})
+	if err != nil || got.Game.ID != 3 || len(got.Characters) != 2 || got.Characters[1].SourceCharacterID != "ez" || got.Characters[0].SourceCharacterID != "" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if authz != "" || svc != "svc" || access != "user" {
+		t.Fatalf("headers: authz %q svc %q access %q", authz, svc, access)
+	}
+}
+
+func TestCreateGame_422CarriesLetsRollsReason(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"error":"at most 100 characters"}`))
+	}))
+	defer srv.Close()
+	_, err := New(srv.URL).CreateGame(context.Background(), "user", NewGame{Name: "Crew"})
+	var inv *InvalidError
+	if !errors.As(err, &inv) || inv.Message != "at most 100 characters" {
+		t.Fatalf("err = %v", err)
 	}
 }
