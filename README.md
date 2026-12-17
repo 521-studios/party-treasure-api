@@ -20,6 +20,6 @@ treasure refs round-trip between the two). Part of the 521 cluster.
   get masked-unidentified items with their identity hidden (ref blanked, name → mask label).
 
 ## Local
-    docker compose up        # Air hot-reload on :8091
+    docker compose up        # Air hot-reload on :8092
     # or
     cd service && go run ./cmd/local

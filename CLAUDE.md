@@ -9,7 +9,7 @@ held items + coin ledger in DynamoDB. Sibling of `encounter-builder-api`.
 party-treasure-api/
 ├── service/                  # Go module (root at service/)
 │   ├── cmd/lambda/           # Lambda entrypoint (chi via API-GW-v2 proxy)
-│   ├── cmd/local/            # local net/http server (:8091)
+│   ├── cmd/local/            # local net/http server (:8092)
 │   └── internal/
 │       ├── api/              # NewRouter + handlers (routes under /api/party)
 │       ├── auth/             # OIDC bearer-token verification (JWKS)
@@ -31,6 +31,11 @@ context so reads can mask content for players).
 Trades add per-character authZ: a player acts only for characters lets-roll's
 `/games/:id/members` lists for their `sub` (the GM for anyone). `controls` in
 `internal/api/trades.go` is the one place that knows where membership comes from.
+
+User API tokens (PATs from auth-service, 8l2c): `aud` `party-treasure-<ENV>-api` is
+accepted beside `OIDC_AUDIENCE`, and only those tokens are scope-checked: `pt.read` for
+GET/HEAD, `pt.write` for the rest (403 otherwise). Their forwarded GM checks need
+lets-roll to accept that audience too (8l2c.4).
 
 Env: `OIDC_ISSUER` (required), `OIDC_AUDIENCE`, `ENV`, `PARTY_TABLE`,
 `LETS_ROLL_URL` (lets-roll's API host; defaults to `OIDC_ISSUER`, which stops
@@ -56,7 +61,7 @@ result instead of duplicating.
 
 ## Dev
 ```bash
-docker compose up                        # Air hot-reload on :8091
+docker compose up                        # Air hot-reload on :8092
 cd service && go test ./...              # unit tests
 ```
 

@@ -25,14 +25,6 @@ func BuildConfig(ctx context.Context, envDefault string) (Config, error) {
 		return Config{}, fmt.Errorf("PARTY_TABLE is required")
 	}
 
-	verifier, err := auth.NewVerifier(ctx, auth.Config{
-		Issuer:   issuer,
-		Audience: os.Getenv("OIDC_AUDIENCE"),
-	})
-	if err != nil {
-		return Config{}, fmt.Errorf("auth init: %w", err)
-	}
-
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx)
 	if err != nil {
 		return Config{}, fmt.Errorf("aws config: %w", err)
@@ -41,6 +33,16 @@ func BuildConfig(ctx context.Context, envDefault string) (Config, error) {
 	env := os.Getenv("ENV")
 	if env == "" {
 		env = envDefault
+	}
+
+	verifier, err := auth.NewVerifier(ctx, auth.Config{
+		Issuer:   issuer,
+		Audience: os.Getenv("OIDC_AUDIENCE"),
+		// auth-service mints user API tokens (PATs) for "<app>-<env>-api". (8l2c.6)
+		APIAudience: "party-treasure-" + env + "-api",
+	})
+	if err != nil {
+		return Config{}, fmt.Errorf("auth init: %w", err)
 	}
 
 	// lets-roll's API host. It's the issuer today, but not after the auth-service
