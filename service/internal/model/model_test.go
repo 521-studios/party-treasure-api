@@ -3,6 +3,7 @@ package model
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -623,5 +624,24 @@ func TestPartyCovers(t *testing.T) {
 	}
 	if _, err := ApplyPartyUpdate(fungible, PartyUpdate{CoinRule: ptr("barter")}); err == nil {
 		t.Error("coin_rule barter accepted")
+	}
+}
+
+func TestCleanNameAndValidID(t *testing.T) {
+	if got, err := CleanName("  Crew  "); err != nil || got != "Crew" {
+		t.Fatalf("CleanName trims: %q %v", got, err)
+	}
+	for _, bad := range []string{"", "   ", strings.Repeat("é", 101)} {
+		if _, err := CleanName(bad); err == nil {
+			t.Errorf("CleanName(%q) accepted", bad)
+		}
+	}
+	if _, err := CleanName(strings.Repeat("é", 100)); err != nil {
+		t.Errorf("100 runes refused: %v", err)
+	}
+	for id, want := range map[string]bool{"01JF0000000000000000000000": true, "a_b-C9": true, "": false, "a b": false, "a#b": false, strings.Repeat("x", 64): true, strings.Repeat("x", 65): false} {
+		if ValidID(id) != want {
+			t.Errorf("ValidID(%q) = %v, want %v", id, !want, want)
+		}
 	}
 }

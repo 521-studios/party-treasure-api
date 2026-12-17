@@ -18,57 +18,110 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-// fetchGame asks lets-roll — as the caller, forwarding their bearer — whether
-// they can see this campaign. Non-members get 403; an outage is a 502, never a
-// silent allow. ok=false means a response was already written.
-func (h *handler) fetchGame(w http.ResponseWriter, r *http.Request) (letsroll.Game, bool) {
-	gameID := chi.URLParam(r, "gameID")
-	if gameID == "" {
-		writeJSON(w, http.StatusBadRequest, errBody("game id is required"))
-		return letsroll.Game{}, false
-	}
-	bearer := auth.RawToken(r.Context())
-	if bearer == "" { // shouldn't happen behind the auth middleware
-		writeJSON(w, http.StatusUnauthorized, errBody("missing token"))
-		return letsroll.Game{}, false
-	}
-	game, err := h.cfg.LetsRoll.FetchGame(r.Context(), bearer, gameID)
-	if errors.Is(err, letsroll.ErrForbidden) {
-		writeJSON(w, http.StatusForbidden, errBody("not a member of this campaign"))
-		return letsroll.Game{}, false
-	}
-	if err != nil {
-		slog.ErrorContext(r.Context(), "lets-roll membership check failed", "campaign", gameID, "error", err)
-		writeJSON(w, http.StatusBadGateway, errBody("could not verify campaign membership"))
-		return letsroll.Game{}, false
-	}
-	return game, true
+// partyAccess is what the caller may do in a party, resolved once per request.
+type partyAccess struct {
+	gm     bool
+	name   string
+	stub   bool            // PT holds the roster (no lets-roll game)
+	owned  map[string]bool // stub: the CHARACTER#<id> owners the caller plays
+	gameID string          // lets-roll: the game to ask about membership
 }
 
-// requireMember gates read routes: any campaign member (GM or player) may pass.
-// It records the caller's GM status on the context so handlers can mask content.
+type accessCtxKey struct{}
+
+func accessFrom(ctx context.Context) partyAccess {
+	a, _ := ctx.Value(accessCtxKey{}).(partyAccess)
+	return a
+}
+
+// resolveParty works out the caller's standing in the party named by the URL. A
+// stub (a META with no lets-roll game) answers from its own META and roster. A
+// linked party, or a legacy one with no META (its id is the game id), asks
+// lets-roll as the caller, forwarding their bearer. Non-members get 403; an
+// outage is a 502, never a silent allow. ok=false means a response was written.
+func (h *handler) resolveParty(w http.ResponseWriter, r *http.Request) (partyAccess, bool) {
+	ctx := r.Context()
+	partyID := chi.URLParam(r, "gameID")
+	if partyID == "" {
+		writeJSON(w, http.StatusBadRequest, errBody("party id is required"))
+		return partyAccess{}, false
+	}
+	sub := auth.Subject(ctx)
+	meta, err := h.cfg.Store.GetMeta(ctx, partyID)
+	gameID := partyID
+	switch {
+	case err == nil && meta.LetsRollGameID == "":
+		chars, err := h.cfg.Store.ListCharacters(ctx, partyID)
+		if err != nil {
+			internalError(w, r, "could not read the party", err)
+			return partyAccess{}, false
+		}
+		a := partyAccess{gm: sub != "" && meta.GMSub == sub, name: meta.Name, stub: true, owned: map[string]bool{}}
+		for _, c := range chars {
+			if sub != "" && c.OwnerSub == sub {
+				a.owned[c.Owner()] = true
+			}
+		}
+		if !a.gm && len(a.owned) == 0 {
+			writeJSON(w, http.StatusForbidden, errBody("not a member of this party"))
+			return partyAccess{}, false
+		}
+		return a, true
+	case err == nil:
+		gameID = meta.LetsRollGameID
+	case !errors.Is(err, store.ErrNotFound):
+		internalError(w, r, "could not read the party", err)
+		return partyAccess{}, false
+	}
+	bearer := auth.RawToken(ctx)
+	if bearer == "" { // shouldn't happen behind the auth middleware
+		writeJSON(w, http.StatusUnauthorized, errBody("missing token"))
+		return partyAccess{}, false
+	}
+	game, err := h.cfg.LetsRoll.FetchGame(ctx, bearer, gameID)
+	if errors.Is(err, letsroll.ErrForbidden) {
+		writeJSON(w, http.StatusForbidden, errBody("not a member of this campaign"))
+		return partyAccess{}, false
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "lets-roll membership check failed", "campaign", gameID, "error", err)
+		writeJSON(w, http.StatusBadGateway, errBody("could not verify campaign membership"))
+		return partyAccess{}, false
+	}
+	if meta.Name != "" {
+		game.Name = meta.Name
+	}
+	return partyAccess{gm: game.AmGM, name: game.Name, gameID: gameID}, true
+}
+
+func withAccess(ctx context.Context, a partyAccess) context.Context {
+	return context.WithValue(withGM(ctx, a.gm), accessCtxKey{}, a)
+}
+
+// requireMember gates read routes: any party member (GM or player) may pass.
+// It records the caller's standing on the context so handlers can mask content.
 func (h *handler) requireMember(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		game, ok := h.fetchGame(w, r)
+		a, ok := h.resolveParty(w, r)
 		if !ok {
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(withGM(r.Context(), game.AmGM)))
+		next.ServeHTTP(w, r.WithContext(withAccess(r.Context(), a)))
 	})
 }
 
-// requireGM gates write routes: only the campaign's GM may pass.
+// requireGM gates write routes: only the party's GM may pass.
 func (h *handler) requireGM(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		game, ok := h.fetchGame(w, r)
+		a, ok := h.resolveParty(w, r)
 		if !ok {
 			return
 		}
-		if !game.AmGM {
+		if !a.gm {
 			writeJSON(w, http.StatusForbidden, errBody("only the GM can do this"))
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(withGM(r.Context(), true)))
+		next.ServeHTTP(w, r.WithContext(withAccess(r.Context(), a)))
 	})
 }
 

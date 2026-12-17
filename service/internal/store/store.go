@@ -1,5 +1,6 @@
 // Package store persists the party-treasure aggregates in a DynamoDB single
-// table, keyed pk=PARTY#<game_id> / sk=(SETTINGS | ITEM#<ulid> | LEDGER#<ulid>).
+// table, keyed pk=PARTY#<party_id> / sk=(SETTINGS | ITEM#<ulid> | LEDGER#<ulid> | ...).
+// A party id is a lets-roll game id (legacy parties) or a stub's ULID (stub.go).
 // Each aggregate is a JSON payload on the item — the service stores and passes
 // contentRefs opaquely, it doesn't index into them.
 package store
@@ -106,6 +107,11 @@ func decodePayload[T any](item map[string]types.AttributeValue) (T, error) {
 // queryPrefix returns every item under a party whose sk begins with prefix,
 // following DynamoDB pagination (one Query returns at most 1MB).
 func (s *Store) queryPrefix(ctx context.Context, gameID, prefix string) ([]map[string]types.AttributeValue, error) {
+	return s.queryPK(ctx, partyPK(gameID), prefix)
+}
+
+// queryPK is queryPrefix for any partition key.
+func (s *Store) queryPK(ctx context.Context, pk, prefix string) ([]map[string]types.AttributeValue, error) {
 	var items []map[string]types.AttributeValue
 	var startKey map[string]types.AttributeValue
 	for {
@@ -114,7 +120,7 @@ func (s *Store) queryPrefix(ctx context.Context, gameID, prefix string) ([]map[s
 			ConsistentRead:         aws.Bool(true),
 			KeyConditionExpression: aws.String("pk = :pk AND begins_with(sk, :sk)"),
 			ExpressionAttributeValues: map[string]types.AttributeValue{
-				":pk": &types.AttributeValueMemberS{Value: partyPK(gameID)},
+				":pk": &types.AttributeValueMemberS{Value: pk},
 				":sk": &types.AttributeValueMemberS{Value: prefix},
 			},
 			ExclusiveStartKey: startKey,
