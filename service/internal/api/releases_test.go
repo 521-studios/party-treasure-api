@@ -54,7 +54,10 @@ func (m *memDynamo) DeleteItem(_ context.Context, in *dynamodb.DeleteItemInput, 
 }
 func (m *memDynamo) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
 	pk := av(in.ExpressionAttributeValues[":pk"])
-	prefix := av(in.ExpressionAttributeValues[":sk"])
+	prefix := "" // a pk-only query (HasPartyData) has no :sk
+	if v, ok := in.ExpressionAttributeValues[":sk"]; ok {
+		prefix = av(v)
+	}
 	var out []map[string]types.AttributeValue
 	for _, it := range m.items {
 		if av(it["pk"]) == pk && strings.HasPrefix(av(it["sk"]), prefix) {
@@ -120,6 +123,7 @@ func partyRoutes(h *handler) http.Handler {
 	r.Post("/api/party/invites/lookup", h.lookupInvite)
 	r.Post("/api/party/invites/claim", h.claimInvite)
 	r.Route("/api/party/parties/{gameID}", func(r chi.Router) {
+		r.Use(h.followAdoption)
 		r.With(h.requireMember).Get("/", h.getParty)
 		r.With(h.requireMember).Get("/characters", h.listCharacters)
 		r.With(h.requireGM).Post("/characters", h.createCharacter)
@@ -128,6 +132,8 @@ func partyRoutes(h *handler) http.Handler {
 		r.With(h.requireGM).Put("/invite", h.putInvite)
 		r.With(h.requireGM).Get("/invite", h.getInvite)
 		r.With(h.requireGM).Delete("/invite", h.deleteInvite)
+		r.With(h.requireGM).Get("/adoption", h.getAdoption)
+		r.With(h.requireGM).Post("/adopt", h.adopt)
 		r.With(h.requireReleaseAuth).Post("/releases", h.createRelease)
 		r.With(h.requireGM).Patch("/items/{itemID}", h.updateItem)
 		r.With(h.requireGM).Post("/items/{itemID}/sell", h.sellItem)

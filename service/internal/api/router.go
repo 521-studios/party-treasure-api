@@ -52,7 +52,7 @@ func NewRouter(cfg Config) *chi.Mux {
 	// sit OUTSIDE the blanket bearer group below — a service call carries no bearer,
 	// so cfg.Auth.Middleware would 401 it before its identity is ever checked.
 	// requireReleaseAuth does the bearer verification itself on the GM fall-through.
-	r.With(h.requireReleaseAuth).Post("/api/party/parties/{gameID}/releases", h.createRelease)
+	r.With(h.requireReleaseAuth, h.followAdoption).Post("/api/party/parties/{gameID}/releases", h.createRelease)
 
 	// Everything below requires a valid lets-roll OIDC bearer token.
 	r.Group(func(r chi.Router) {
@@ -68,6 +68,8 @@ func NewRouter(cfg Config) *chi.Mux {
 
 		// {gameID} is the party id: a lets-roll game id (legacy/linked) or a stub's.
 		r.Route("/api/party/parties/{gameID}", func(r chi.Router) {
+			// An adopted game id resolves to its party; writes wait out a relink.
+			r.Use(h.followAdoption)
 			r.With(h.requireMember).Get("/", h.getParty)
 			// A stub's local roster; linked parties' lives in lets-roll (409).
 			r.With(h.requireMember).Get("/characters", h.listCharacters)
@@ -77,6 +79,9 @@ func NewRouter(cfg Config) *chi.Mux {
 			r.With(h.requireGM).Put("/invite", h.putInvite)
 			r.With(h.requireGM).Get("/invite", h.getInvite)
 			r.With(h.requireGM).Delete("/invite", h.deleteInvite)
+			// Adoption into a lets-roll game (32oq.3): propose a mapping, then link.
+			r.With(h.requireGM).Get("/adoption", h.getAdoption)
+			r.With(h.requireGM).Post("/adopt", h.adopt)
 
 			// Item lifecycle mutations (assign/for_sale/status/identify) are GM-only.
 			r.With(h.requireGM).Patch("/items/{itemID}", h.updateItem)

@@ -51,7 +51,8 @@ additive-only, so compat surface (e.g. trades' legacy `item_ids`) stays out. Lin
 
 ## Data model
 Single DynamoDB table keyed `PARTY#<party_id>` / (`SETTINGS` | `ITEM#<ulid>` |
-`LEDGER#<ulid>` | `TRADE#<ulid>` | `TRADEVER#<owner>` | `META` | `CHAR#<id>` | `INVITE`).
+`LEDGER#<ulid>` | `TRADE#<ulid>` | `TRADEVER#<owner>` | `META` | `CHAR#<id>` | `INVITE`),
+plus `GAME#<game_id>` / `GAME` → the party a lets-roll game was adopted into.
 Party ids are opaque (521-architect modules-and-parties.md): a legacy party's is its
 lets-roll game id (no `META`; lets-roll answers membership and roster); a stub's is a
 server-minted ULID (never client-chosen: it could equal a game id and take over that
@@ -74,6 +75,16 @@ part of an item: the lot is split inside the same transaction (`model.SplitItem`
 the part gets a new id (a sale's part is the sale's `client_ulid`) and never
 inherits for-sale. A partial accept/sell that loses a race is retried (bounded)
 while the qty still fits; received lots never merge (the web stacks look-alikes).
+
+Adoption (32oq.3, `internal/api/adopt.go`): a stub's GM who also GMs a lets-roll game links
+the stub to it, one-way. One transaction writes the `GAME#` pointer (only if absent; 409
+if the game's legacy partition holds data), sets META `lets_roll_game_id`, marks mapped
+`CHAR#` rows `linked_to` (unmapped become NPCs), appends one `relink` ledger entry and
+deletes the invite; then each mapped item's owner moves with a `relinked` event. META
+`relinking` stays true until that's done: `followAdoption` 409s every other write meanwhile,
+and re-POSTing adopt finishes it. `followAdoption` also rewrites an adopted game id in
+`{gameID}` to the party's id for every route (pointer first, then the legacy id). After
+adoption lets-roll is the roster and authZ authority; `/characters` lists the local rows.
 
 Releases are idempotent by a client-supplied `client_ulid` — the release ledger
 entry's id IS that ulid, so a replay is a direct key read that returns the prior

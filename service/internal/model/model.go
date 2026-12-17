@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 )
@@ -294,7 +295,33 @@ const (
 	// LedgerTrade is the coin leg of an accepted trade. It is never accepted by the
 	// POST /ledger endpoint — trades build their own entry internally (see trades.go).
 	LedgerTrade = "trade"
+	// LedgerRelink moves each mapped stub character's balance to its lets-roll
+	// character when a party is adopted (32oq.3); old entries are never edited.
+	LedgerRelink = "relink"
 )
+
+// RelinkEntry is the adoption's coin move: for each old owner in relink with a
+// balance, minus that balance there and plus it on the new owner. ok=false when
+// nobody mapped holds coins (no entry is needed).
+func RelinkEntry(bal map[string]Currency, relink map[string]string, id string, now time.Time) (LedgerEntry, bool) {
+	olds := make([]string, 0, len(relink))
+	for o := range relink {
+		olds = append(olds, o)
+	}
+	sort.Strings(olds) // stable entries for tests and replays
+	var allocs []Allocation
+	for _, o := range olds {
+		b := bal[o]
+		if IsZeroCurrency(b) {
+			continue
+		}
+		allocs = append(allocs, Allocation{Owner: o, Coins: Neg(b)}, Allocation{Owner: relink[o], Coins: b})
+	}
+	if len(allocs) == 0 {
+		return LedgerEntry{}, false
+	}
+	return LedgerEntry{ID: id, Kind: LedgerRelink, Allocations: allocs, Note: "party linked to a Let's Roll game", At: now}, true
+}
 
 // Add returns the per-denomination sum of two currencies.
 func Add(a, b Currency) Currency {

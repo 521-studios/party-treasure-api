@@ -17,6 +17,11 @@ type PartyMeta struct {
 	GMSub          string    `json:"gm_sub"`
 	LetsRollGameID string    `json:"lets_roll_game_id,omitempty"` // "" = a stub: PT holds the roster
 	CreatedAt      time.Time `json:"created_at"`
+	// Adoption (32oq.3): Relink maps each mapped stub owner to its lets-roll
+	// owner. Relinking stays true until every item has moved; until then the
+	// party refuses other writes, and re-POSTing adopt finishes the job.
+	Relink    map[string]string `json:"relink,omitempty"`
+	Relinking bool              `json:"relinking,omitempty"`
 }
 
 // Character is one entry of a stub party's local roster. Its holdings are
@@ -27,6 +32,9 @@ type Character struct {
 	Name     string `json:"name"`
 	OwnerSub string `json:"owner_sub,omitempty"`
 	NPC      bool   `json:"npc,omitempty"` // the GM's: an invite link never offers it
+	// LinkedTo is the lets-roll character id this one became at adoption. The
+	// row stays so history can still name the old owner.
+	LinkedTo string `json:"linked_to,omitempty"`
 }
 
 // Owner is the holder string items and ledger entries use for this character.
