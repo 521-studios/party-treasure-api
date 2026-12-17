@@ -59,7 +59,18 @@ func NewRouter(cfg Config) *chi.Mux {
 		r.Use(cfg.Auth.Middleware)
 		r.Get("/api/party/me", h.me)
 
+		// Stub parties (no Let's Roll game): anyone signed in may start one.
+		r.Post("/api/party/parties", h.createParty)
+		r.Get("/api/party/parties", h.listParties)
+
+		// {gameID} is the party id: a lets-roll game id (legacy/linked) or a stub's.
 		r.Route("/api/party/parties/{gameID}", func(r chi.Router) {
+			r.With(h.requireMember).Get("/", h.getParty)
+			// A stub's local roster; linked parties' lives in lets-roll (409).
+			r.With(h.requireMember).Get("/characters", h.listCharacters)
+			r.With(h.requireGM).Post("/characters", h.createCharacter)
+			r.With(h.requireGM).Patch("/characters/{charID}", h.renameCharacter)
+
 			// Item lifecycle mutations (assign/for_sale/status/identify) are GM-only.
 			r.With(h.requireGM).Patch("/items/{itemID}", h.updateItem)
 			// Selling credits coins, so it is GM-only like the other money moves.

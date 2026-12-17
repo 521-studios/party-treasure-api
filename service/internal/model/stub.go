@@ -1,0 +1,49 @@
+package model
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// PartyMeta is a party PT owns (modules-and-parties.md, "The stub"). A party
+// with no META row is a legacy link: its id is the lets-roll game id and
+// lets-roll is its roster authority.
+type PartyMeta struct {
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	GMSub          string    `json:"gm_sub"`
+	LetsRollGameID string    `json:"lets_roll_game_id,omitempty"` // "" = a stub: PT holds the roster
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// Character is one entry of a stub party's local roster. Its holdings are
+// owned by "CHARACTER#<ID>", like a lets-roll character's. No OwnerSub = an NPC
+// or a placeholder a player hasn't claimed.
+type Character struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	OwnerSub string `json:"owner_sub,omitempty"`
+}
+
+// Owner is the holder string items and ledger entries use for this character.
+func (c Character) Owner() string { return "CHARACTER#" + c.ID }
+
+const maxNameLen = 100
+
+// CleanName trims a party or character name and checks it's 1–100 characters.
+func CleanName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || utf8.RuneCountInString(name) > maxNameLen {
+		return "", fmt.Errorf("name must be 1–%d characters", maxNameLen)
+	}
+	return name, nil
+}
+
+var idRE = regexp.MustCompile(`^[0-9A-Za-z_-]{1,64}$`)
+
+// ValidID bounds a client-supplied id (client_ulid, character id): 1–64 of
+// [0-9A-Za-z_-]. Ids are opaque; nothing else about their shape is checked.
+func ValidID(id string) bool { return idRE.MatchString(id) }

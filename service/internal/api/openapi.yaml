@@ -40,6 +40,7 @@ security:
   - accessToken: []
 tags:
   - name: me
+  - name: parties
   - name: treasure
   - name: items
   - name: ledger
@@ -80,6 +81,119 @@ paths:
                   expiresAt: { type: string, format: date-time }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/party/parties:
+    post:
+      tags: [parties]
+      summary: Start a party with no Let's Roll game (you are its GM)
+      description: |
+        For a group that doesn't use Let's Roll. The party's characters live here
+        (`/characters`); everything else (treasure, ledger, trades) works as on any
+        party. The server picks the party's id. Retrying with the same `client_ulid`
+        returns the party the first call made, with 200.
+      x-scopes: [pt.write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, client_ulid]
+              properties:
+                name: { $ref: "#/components/schemas/Name" }
+                client_ulid: { $ref: "#/components/schemas/ClientID" }
+      responses:
+        "201": { $ref: "#/components/responses/Party" }
+        "200": { $ref: "#/components/responses/Party" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    get:
+      tags: [parties]
+      summary: Your parties that have no Let's Roll game
+      description: Parties you run or play in. Parties linked to a Let's Roll game are listed by Let's Roll (`GET /api/v1/games`).
+      x-scopes: [pt.read]
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Party" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/party/parties/{gameID}:
+    parameters: [{ $ref: "#/components/parameters/gameID" }]
+    get:
+      tags: [parties]
+      summary: A party's name and whether you are its GM (any member)
+      x-scopes: [pt.read]
+      responses:
+        "200": { $ref: "#/components/responses/Party" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "502": { $ref: "#/components/responses/LetsRollDown" }
+
+  /api/party/parties/{gameID}/characters:
+    parameters: [{ $ref: "#/components/parameters/gameID" }]
+    get:
+      tags: [parties]
+      summary: The characters of a party with no Let's Roll game (any member)
+      description: A party linked to Let's Roll answers 409; its characters are in Let's Roll.
+      x-scopes: [pt.read]
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Character" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+    post:
+      tags: [parties]
+      summary: Add a character (GM)
+      description: |
+        An NPC, or a placeholder for a player to claim. The character's id is its
+        `client_ulid`, so a retry returns it with 200. Its holdings use the owner
+        `CHARACTER#<id>`. A party linked to Let's Roll answers 409.
+      x-scopes: [pt.write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, client_ulid]
+              properties:
+                name: { $ref: "#/components/schemas/Name" }
+                client_ulid: { $ref: "#/components/schemas/ClientID" }
+      responses:
+        "201": { $ref: "#/components/responses/Character" }
+        "200": { $ref: "#/components/responses/Character" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/party/parties/{gameID}/characters/{charID}:
+    parameters: [{ $ref: "#/components/parameters/gameID" }, { name: charID, in: path, required: true, schema: { type: string } }]
+    patch:
+      tags: [parties]
+      summary: Rename a character (GM)
+      x-scopes: [pt.write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { $ref: "#/components/schemas/Name" }
+      responses:
+        "200": { $ref: "#/components/responses/Character" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
 
   /api/party/parties/{gameID}/treasure:
     parameters: [{ $ref: "#/components/parameters/gameID" }]
@@ -360,7 +474,7 @@ components:
       description: "A 521 access JWT (see the description). `Authorization: Bearer` also works where it is not overwritten."
 
   parameters:
-    gameID: { name: gameID, in: path, required: true, description: "The Let's Roll game id", schema: { type: string } }
+    gameID: { name: gameID, in: path, required: true, description: "The party id: a Let's Roll game id, or the id of a party with no Let's Roll game. Opaque.", schema: { type: string } }
     itemID: { name: itemID, in: path, required: true, schema: { type: string } }
     tradeID: { name: tradeID, in: path, required: true, schema: { type: string } }
 
@@ -387,6 +501,8 @@ components:
               ledger: { $ref: "#/components/schemas/LedgerEntry" }
     Entry: { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/LedgerEntry" } } } }
     Settings: { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Settings" } } } }
+    Party: { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Party" } } } }
+    Character: { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Character" } } } }
     Trade: { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Trade" } } } }
     BadRequest: { description: The request is invalid, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
     Unauthorized: { description: No valid access token, content: { application/json: { schema: { $ref: "#/components/schemas/AuthError" } } } }
@@ -413,6 +529,28 @@ components:
         error: { type: string, enum: [invalid_token, insufficient_scope] }
         error_description: { type: string, description: Human-readable. }
         scope: { type: string, description: The scope needed. Only on insufficient_scope. }
+    Name: { type: string, minLength: 1, maxLength: 100, description: "Trimmed; 1–100 characters" }
+    Party:
+      type: object
+      required: [id, name, am_gm]
+      properties:
+        id: { type: string, description: Opaque. Use it as the party id in every other path. }
+        name: { type: string }
+        am_gm: { type: boolean }
+        lets_roll_game_id: { type: string, description: "The linked Let's Roll game. Absent when the party has none." }
+    Character:
+      type: object
+      required: [id, owner, name, claimed, mine]
+      properties:
+        id: { type: string }
+        owner: { $ref: "#/components/schemas/Owner" }
+        name: { type: string }
+        claimed: { type: boolean, description: A player plays this character. False for an NPC or an unclaimed placeholder. }
+        mine: { type: boolean, description: You play this character. }
+    ClientID:
+      type: string
+      pattern: "^[0-9A-Za-z_-]{1,64}$"
+      description: An id you generate per action (a ULID suits), for retries. Opaque; 1–64 of 0-9 A-Z a-z _ -.
     ClientULID:
       type: string
       minLength: 1

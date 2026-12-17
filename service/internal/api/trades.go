@@ -128,14 +128,22 @@ type notYours struct{}
 
 func (notYours) Error() string { return "you can only act for your own characters" }
 
-// controls reports which owners the caller may act for: any for the GM, else the
-// characters lets-roll lists for the caller's user id. Fails closed: on a roster
+// controls reports which owners the caller may act for: any for the GM, else
+// the caller's characters: a stub's from its local roster, a lets-roll party's
+// from lets-roll's members list for the caller's user id. Fails closed: on a roster
 // error it writes the response and returns ok=false.
 func (h *handler) controls(w http.ResponseWriter, r *http.Request) (mine func(owner string) bool, ok bool) {
 	if isGM(r.Context()) {
 		return func(string) bool { return true }, true
 	}
-	gameID := chi.URLParam(r, "gameID")
+	acc := accessFrom(r.Context())
+	if acc.stub {
+		return func(owner string) bool { return acc.owned[owner] }, true
+	}
+	gameID := acc.gameID
+	if gameID == "" { // a route that skipped resolveParty (tests seed the URL id only)
+		gameID = chi.URLParam(r, "gameID")
+	}
 	members, err := h.cfg.LetsRoll.FetchMembers(r.Context(), auth.RawToken(r.Context()), gameID)
 	if errors.Is(err, letsroll.ErrForbidden) {
 		writeJSON(w, http.StatusForbidden, errBody("not a member of this campaign"))

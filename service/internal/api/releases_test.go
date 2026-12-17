@@ -104,7 +104,13 @@ func partyRoutes(h *handler) http.Handler {
 			next.ServeHTTP(w, req.WithContext(ctx))
 		})
 	})
+	r.Post("/api/party/parties", h.createParty)
+	r.Get("/api/party/parties", h.listParties)
 	r.Route("/api/party/parties/{gameID}", func(r chi.Router) {
+		r.With(h.requireMember).Get("/", h.getParty)
+		r.With(h.requireMember).Get("/characters", h.listCharacters)
+		r.With(h.requireGM).Post("/characters", h.createCharacter)
+		r.With(h.requireGM).Patch("/characters/{charID}", h.renameCharacter)
 		r.With(h.requireReleaseAuth).Post("/releases", h.createRelease)
 		r.With(h.requireGM).Patch("/items/{itemID}", h.updateItem)
 		r.With(h.requireGM).Post("/items/{itemID}/sell", h.sellItem)

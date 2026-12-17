@@ -50,8 +50,15 @@ additive-only, so compat surface (e.g. trades' legacy `item_ids`) stays out. Lin
 `npx -y @redocly/cli@latest lint openapi.yaml`.
 
 ## Data model
-Single DynamoDB table keyed `PARTY#<game_id>` / (`SETTINGS` | `ITEM#<ulid>` |
-`LEDGER#<ulid>` | `TRADE#<ulid>` | `TRADEVER#<owner>`). `TRADEVER#` is a per-owner
+Single DynamoDB table keyed `PARTY#<party_id>` / (`SETTINGS` | `ITEM#<ulid>` |
+`LEDGER#<ulid>` | `TRADE#<ulid>` | `TRADEVER#<owner>` | `META` | `CHAR#<id>`).
+Party ids are opaque (521-architect modules-and-parties.md): a legacy party's is its
+lets-roll game id (no `META`; lets-roll answers membership and roster); a stub's is a
+server-minted ULID (never client-chosen: it could equal a game id and take over that
+party). A stub's `META` (name, gm_sub) and `CHAR#` roster (owner_sub; none = NPC) answer
+membership and `controls` with no lets-roll call; `internal/api/releases.go:resolveParty`
+is the one place that decides which. `USER#<sub>` / `PARTY#<id>` rows list a user's stubs;
+`USER#<sub>` / `CREATE#<client_ulid>` makes party creation idempotent. `TRADEVER#` is a per-owner
 version only trade accepts condition on and bump, so racing trades from one owner
 can't overdraw it (missing = 0). `ContentRef` is copied verbatim from encounter-builder-api so
 released treasure refs are cross-service-compatible. `MaskItemFor(item, isGM)`
