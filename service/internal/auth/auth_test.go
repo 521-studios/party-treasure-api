@@ -568,3 +568,27 @@ func TestVerify_NoSPAAudienceStillRefusesOtherAppsTokens(t *testing.T) {
 		}
 	}
 }
+
+func TestActor(t *testing.T) {
+	tp := newTestProvider(t)
+	defer tp.close()
+	v := tp.verifier(t)
+	for name, c := range map[string]struct {
+		act  any
+		want string
+	}{"impersonated": {map[string]any{"sub": "7"}, "7"}, "own": {nil, ""}, "junk": {"7", ""}} {
+		raw := tp.mint(t, func(b *jwt.Builder) *jwt.Builder {
+			if c.act != nil {
+				b = b.Claim("act", c.act)
+			}
+			return b
+		})
+		tok, err := v.Verify(context.Background(), raw)
+		if err != nil {
+			t.Fatalf("%s: verify: %v", name, err)
+		}
+		if got := Actor(tok); got != c.want {
+			t.Errorf("%s: Actor = %q, want %q", name, got, c.want)
+		}
+	}
+}
