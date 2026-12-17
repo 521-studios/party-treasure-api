@@ -325,6 +325,10 @@ func (v *Verifier) Middleware(next http.Handler) http.Handler {
 				return
 			}
 		}
+		if a := Actor(tok); a != "" && r.Method != http.MethodGet && r.Method != http.MethodHead {
+			// impersonation.md: writes made while impersonating name the real actor.
+			slog.Info("impersonated write", "act", a, "sub", tok.Subject(), "method", r.Method, "path", r.URL.Path)
+		}
 		ctx := context.WithValue(r.Context(), subjectKey, tok.Subject())
 		ctx = context.WithValue(ctx, tokenKey, tok)
 		ctx = WithRawToken(ctx, raw)
@@ -369,6 +373,14 @@ func Subject(ctx context.Context) string {
 func Token(ctx context.Context) jwt.Token {
 	t, _ := ctx.Value(tokenKey).(jwt.Token)
 	return t
+}
+
+// Actor returns act.sub (RFC 8693) for an impersonation token, or "".
+func Actor(tok jwt.Token) string {
+	v, _ := tok.Get("act")
+	m, _ := v.(map[string]interface{})
+	s, _ := m["sub"].(string)
+	return s
 }
 
 // RawToken returns the verified request's original bearer string, for
