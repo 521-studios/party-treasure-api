@@ -772,6 +772,7 @@ components:
         name: { type: string }
         am_gm: { type: boolean }
         lets_roll_game_id: { type: string, description: "The linked Let's Roll game. Absent when the party has none." }
+        relinking: { type: boolean, description: "True while a link into a Let's Roll game hasn't finished moving the party's treasure; writes answer 409 until the GM re-POSTs adopt with that game. Absent otherwise." }
     Character:
       type: object
       required: [id, owner, name, claimed, mine, npc]

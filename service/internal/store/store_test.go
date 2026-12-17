@@ -233,6 +233,30 @@ func TestStore_LedgerAndGetEntry(t *testing.T) {
 	}
 }
 
+func TestStore_ListLedgerSortsByTime(t *testing.T) {
+	st := New(newFake(), "t")
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	// EB release ids are random hex: id order isn't time order. Equal times tie-break by id.
+	for _, e := range []model.LedgerEntry{{ID: "a", At: t0.Add(2 * time.Hour)}, {ID: "z", At: t0}, {ID: "m", At: t0.Add(time.Hour)}, {ID: "b", At: t0.Add(time.Hour)}} {
+		e.Kind = model.LedgerAdjust
+		if err := st.PutLedger(ctx, "g1", e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := st.ListLedger(ctx, "g1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, e := range list {
+		ids = append(ids, e.ID)
+	}
+	if got := strings.Join(ids, ","); got != "z,b,m,a" {
+		t.Fatalf("ledger order = %s, want z,b,m,a", got)
+	}
+}
+
 func TestStore_TradeRoundTripAndIsolation(t *testing.T) {
 	st := New(newFake(), "t")
 	ctx := context.Background()
