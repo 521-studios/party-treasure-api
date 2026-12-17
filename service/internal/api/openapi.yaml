@@ -1,0 +1,531 @@
+openapi: 3.1.0
+info:
+  title: Party Treasure API
+  version: "1"
+  description: |
+    Everything the Party Treasure app does, as an API (521 public-api.md).
+    The app is one client of it.
+
+    A party is a Let's Roll game (`gameID`). Its treasure is the items it holds,
+    a coin ledger, and the balances that ledger adds up to. The GM adds treasure,
+    moves coins and sells items; players trade between their own characters and
+    anyone else in the party.
+
+    **Auth.** Send an access JWT from the 521 issuer in `X-Access-Token`
+    (CloudFront overwrites `Authorization` in front of this API). Two kinds:
+    - the app's own sign-in token (aud = the SPA client id): the user's full rights;
+    - a token minted from a personal API token (aud = `party-treasure-<env>-api`):
+      `pt.read` for GET, `pt.write` for anything else (it implies read). A missing
+      scope is a 403 with `WWW-Authenticate: Bearer error="insufficient_scope"`.
+
+    A scope never grants more than the user has: the role checks (GM of the
+    Let's Roll game, member of it, or the player of a character) apply to both kinds.
+
+    **Owners.** Coins and items belong to an owner: `POOL` (the party at large) or
+    `CHARACTER#<id>` (a Let's Roll character in the game).
+
+    **Idempotency.** Writes that create something take a `client_ulid` (any opaque,
+    non-empty string you generate per action). Retrying with the same one returns
+    the original result instead of doing it twice.
+
+    **Versioning.** These unversioned paths are v1. Changes within v1 are additive
+    only: new routes, new optional fields, new enum values (tolerate unknown ones).
+servers:
+  - url: https://party-treasure.521studios.com
+  - url: https://party-treasure.staging.521studios.com
+security:
+  - accessToken: []
+tags:
+  - name: me
+  - name: treasure
+  - name: items
+  - name: ledger
+  - name: settings
+  - name: trades
+
+paths:
+  /api/party/healthz:
+    get:
+      summary: Liveness
+      security: []
+      responses:
+        "200": { description: OK }
+  /api/party/openapi.yaml:
+    get:
+      summary: This document
+      security: []
+      responses:
+        "200":
+          description: The OpenAPI document
+          content: { application/yaml: {} }
+  /api/party/me:
+    get:
+      tags: [me]
+      summary: Who your token says you are
+      x-scopes: [pt.read]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sub: { type: string }
+                  issuer: { type: string }
+                  audience: { type: array, items: { type: string } }
+                  expiresAt: { type: string, format: date-time }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/party/parties/{gameID}/treasure:
+    parameters: [{ $ref: "#/components/parameters/gameID" }]
+    get:
+      tags: [treasure]
+      summary: The party's items, coin ledger and balances (any member)
+      description: |
+        A player sees a masked, unidentified item without its identity: `ref` is an
+        empty object, `variant` is absent, and `name` is the mask label (or
+        "Unidentified Item"). The GM sees everything.
+      x-scopes: [pt.read]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, ledger, balances]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Item" } }
+                  ledger: { type: array, items: { $ref: "#/components/schemas/LedgerEntry" } }
+                  balances:
+                    type: object
+                    description: Coins held, by owner.
+                    additionalProperties: { $ref: "#/components/schemas/Currency" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "502": { $ref: "#/components/responses/LetsRollDown" }
+
+  /api/party/parties/{gameID}/releases:
+    parameters: [{ $ref: "#/components/parameters/gameID" }]
+    post:
+      tags: [treasure]
+      summary: Add treasure to the party (GM)
+      description: |
+        Adds items to the pool and credits coins to it, as one write. Idempotent by
+        `client_ulid`: a replay returns the original receipt (200).
+      x-scopes: [pt.write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [client_ulid]
+              properties:
+                client_ulid: { $ref: "#/components/schemas/ClientULID" }
+                items:
+                  type: array
+                  maxItems: 99
+                  items: { $ref: "#/components/schemas/ItemInput" }
+                coins:
+                  $ref: "#/components/schemas/Currency"
+                  description: Coins for the pool, each >= 0; omitted is none.
+      responses:
+        "201": { $ref: "#/components/responses/Receipt" }
+        "200": { $ref: "#/components/responses/Receipt" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/LetsRollDown" }
+
+  /api/party/parties/{gameID}/items/{itemID}:
+    parameters: [{ $ref: "#/components/parameters/gameID" }, { $ref: "#/components/parameters/itemID" }]
+    patch:
+      tags: [items]
+      summary: Change an item (GM)
+      description: Owner, for-sale, sale percent, status, identification and masking. Each change is added to the item's history.
+      x-scopes: [pt.write]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/ItemUpdate" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Item" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/LetsRollDown" }
+
+  /api/party/parties/{gameID}/items/{itemID}/sell:
+    parameters: [{ $ref: "#/components/parameters/gameID" }, { $ref: "#/components/parameters/itemID" }]
+    post:
+      tags: [items]
+      summary: Sell an item, or part of one (GM)
+      description: |
+        Marks the item sold and credits `coins` to its owner, or to the pool if the
+        party's `sale_proceeds` is `pool`. With `qty` below the item's quantity, that
+        many are split off as a new item whose id is `client_ulid`, and that one is
+        sold. Idempotent by `client_ulid` (a replay is a 200).
+      x-scopes: [pt.write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [client_ulid, coins]
+              properties:
+                client_ulid: { $ref: "#/components/schemas/ClientULID" }
+                coins: { $ref: "#/components/schemas/Currency" }
+                qty: { type: integer, minimum: 1, description: "How many to sell; omitted sells them all." }
+                note: { type: string }
+      responses:
+        "201": { $ref: "#/components/responses/Sale" }
+        "200": { $ref: "#/components/responses/Sale" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/LetsRollDown" }
+
+  /api/party/parties/{gameID}/ledger:
+    parameters: [{ $ref: "#/components/parameters/gameID" }]
+    post:
+      tags: [ledger]
+      summary: Move coins (GM)
+      description: |
+        - `assign`: from the pool to one character (`to`).
+        - `split`: from the pool, evenly among characters (`among`).
+        - `adjust`: a signed correction to one owner's balance (`owner`); coins may be negative.
+
+        `assign` and `split` take coins >= 0. Coins that are all zero are a 400.
+
+        Idempotent by `client_ulid` when given (a replay is a 200).
+      x-scopes: [pt.write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, coins]
+              properties:
+                kind: { type: string, enum: [assign, split, adjust] }
+                client_ulid: { $ref: "#/components/schemas/ClientULID" }
+                to: { $ref: "#/components/schemas/Owner" }
+                among: { type: array, items: { $ref: "#/components/schemas/Owner" } }
+                owner: { $ref: "#/components/schemas/Owner" }
+                coins: { $ref: "#/components/schemas/Currency" }
+                note: { type: string }
+      responses:
+        "201": { $ref: "#/components/responses/Entry" }
+        "200": { $ref: "#/components/responses/Entry" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/LetsRollDown" }
+
+  /api/party/parties/{gameID}/settings:
+    parameters: [{ $ref: "#/components/parameters/gameID" }]
+    get:
+      tags: [settings]
+      summary: The party's rules (any member)
+      x-scopes: [pt.read]
+      responses:
+        "200": { $ref: "#/components/responses/Settings" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "502": { $ref: "#/components/responses/LetsRollDown" }
+    patch:
+      tags: [settings]
+      summary: Change the party's rules (GM)
+      x-scopes: [pt.write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                default_sale_percent: { type: integer, minimum: 0, maximum: 100 }
+                sale_proceeds: { $ref: "#/components/schemas/SaleProceeds" }
+                coin_rule: { $ref: "#/components/schemas/CoinRule" }
+      responses:
+        "200": { $ref: "#/components/responses/Settings" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/LetsRollDown" }
+
+  /api/party/parties/{gameID}/trades:
+    parameters: [{ $ref: "#/components/parameters/gameID" }]
+    get:
+      tags: [trades]
+      summary: The party's trades (any member)
+      x-scopes: [pt.read]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Trade" } } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "502": { $ref: "#/components/responses/LetsRollDown" }
+    post:
+      tags: [trades]
+      summary: Offer a trade
+      description: |
+        Offers items and coins from `from` to `to`. Nothing moves until the recipient
+        accepts. A player offers only from their own character (never `POOL`); the GM
+        offers for anyone. Each line names an item and, optionally, how many of it
+        (omitted means all of it). Idempotent by `client_ulid` when given (a replay
+        is a 200).
+      x-scopes: [pt.write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from, to]
+              properties:
+                from: { $ref: "#/components/schemas/Owner" }
+                to: { $ref: "#/components/schemas/Owner" }
+                items:
+                  type: array
+                  maxItems: 97
+                  items:
+                    type: object
+                    required: [id]
+                    properties:
+                      id: { type: string }
+                      qty: { type: integer, minimum: 1, description: "How many of the item; omitted is all of it" }
+                coins: { $ref: "#/components/schemas/Currency" }
+                note: { type: string }
+                client_ulid: { $ref: "#/components/schemas/ClientULID" }
+      responses:
+        "201": { $ref: "#/components/responses/Trade" }
+        "200": { $ref: "#/components/responses/Trade" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/LetsRollDown" }
+
+  /api/party/parties/{gameID}/trades/{tradeID}/accept:
+    parameters: [{ $ref: "#/components/parameters/gameID" }, { $ref: "#/components/parameters/tradeID" }]
+    post:
+      tags: [trades]
+      summary: Accept a trade (its recipient, or the GM)
+      description: |
+        Re-checks that `from` still has the items and coins, then moves them in one
+        write. A stale offer is a 409.
+      x-scopes: [pt.write]
+      responses: &resolveResponses
+        "200": { $ref: "#/components/responses/Trade" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/LetsRollDown" }
+  /api/party/parties/{gameID}/trades/{tradeID}/decline:
+    parameters: [{ $ref: "#/components/parameters/gameID" }, { $ref: "#/components/parameters/tradeID" }]
+    post:
+      tags: [trades]
+      summary: Decline a trade (its recipient, or the GM)
+      x-scopes: [pt.write]
+      responses: *resolveResponses
+  /api/party/parties/{gameID}/trades/{tradeID}/cancel:
+    parameters: [{ $ref: "#/components/parameters/gameID" }, { $ref: "#/components/parameters/tradeID" }]
+    post:
+      tags: [trades]
+      summary: Cancel a trade (its offerer, or the GM)
+      x-scopes: [pt.write]
+      responses: *resolveResponses
+
+components:
+  securitySchemes:
+    accessToken:
+      type: apiKey
+      in: header
+      name: X-Access-Token
+      description: "A 521 access JWT (see the description). `Authorization: Bearer` also works where it is not overwritten."
+
+  parameters:
+    gameID: { name: gameID, in: path, required: true, description: "The Let's Roll game id", schema: { type: string } }
+    itemID: { name: itemID, in: path, required: true, schema: { type: string } }
+    tradeID: { name: tradeID, in: path, required: true, schema: { type: string } }
+
+  responses:
+    Receipt:
+      description: The items added and the ledger entry for the coins
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [items, ledger]
+            properties:
+              items: { type: array, items: { $ref: "#/components/schemas/Item" } }
+              ledger: { $ref: "#/components/schemas/LedgerEntry" }
+    Sale:
+      description: The sold item and the sale's ledger entry
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [item, ledger]
+            properties:
+              item: { $ref: "#/components/schemas/Item" }
+              ledger: { $ref: "#/components/schemas/LedgerEntry" }
+    Entry: { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/LedgerEntry" } } } }
+    Settings: { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Settings" } } } }
+    Trade: { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Trade" } } } }
+    BadRequest: { description: The request is invalid, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    Unauthorized: { description: No valid access token, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    Forbidden:
+      description: Not allowed (not the GM, not a member, not your character), or an API token without the scope
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    NotFound: { description: Not found, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    Conflict:
+      description: "The state changed underneath you (a stale trade, an item already sold, not enough coins), or the client_ulid was used for something else. Reload and retry."
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    LetsRollDown: { description: "Let's Roll, which answers who is GM and who plays which character, could not be reached", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+    ClientULID:
+      type: string
+      minLength: 1
+      description: An opaque, non-empty id you generate per action. Not parsed; any string works.
+    Owner:
+      type: string
+      description: "`POOL` or `CHARACTER#<id>`"
+      examples: [POOL, "CHARACTER#42"]
+    Currency:
+      type: object
+      properties:
+        pp: { type: integer }
+        gp: { type: integer }
+        sp: { type: integer }
+        cp: { type: integer }
+    SaleProceeds: { type: string, enum: [owner, pool], description: "Who a sale credits" }
+    CoinRule: { type: string, enum: [fungible, exact], description: "fungible: any coins of enough value pay (making change); exact: each coin type on its own" }
+    Settings:
+      type: object
+      properties:
+        game_id: { type: string }
+        default_sale_percent: { type: integer }
+        sale_proceeds: { $ref: "#/components/schemas/SaleProceeds" }
+        coin_rule: { $ref: "#/components/schemas/CoinRule" }
+    ContentRef:
+      type: object
+      description: |
+        Which catalog entry an item is (pfsrd2 `game_id` + schema `version`), or a
+        custom item's own JSON. Stored and returned as given.
+      properties:
+        game_id: { type: string }
+        version: { type: string }
+        base: { $ref: "#/components/schemas/ContentRef" }
+        modifications: { type: array, items: {} }
+        json: {}
+        price_cp: { type: integer, description: "Composed copper price of a derived item" }
+    ItemInput:
+      type: object
+      required: [ref, qty]
+      properties:
+        ref:
+          $ref: "#/components/schemas/ContentRef"
+          description: Must name content (a `game_id`, a `base` or custom `json`); an empty ref is a 400.
+        variant: { type: string, description: "The chosen stat-block variant, by name; empty is the base item" }
+        name: { type: string }
+        qty: { type: integer, minimum: 1 }
+        masked: { type: boolean, description: "Hide its identity from players until identified" }
+        mask_label: { type: string, description: "What players see instead of the name" }
+        identify_dc: { type: integer }
+        sale_class: { $ref: "#/components/schemas/SaleClass" }
+    SaleClass: { type: string, enum: [normal, pure_treasure], description: "pure_treasure (coins, gems, art) sells at full price" }
+    Item:
+      type: object
+      required: [id, name, qty, owner, status]
+      properties:
+        id: { type: string }
+        ref: { $ref: "#/components/schemas/ContentRef" }
+        variant: { type: string }
+        name: { type: string }
+        qty: { type: integer }
+        masked: { type: boolean }
+        mask_label: { type: string }
+        identify_dc: { type: integer }
+        identified: { type: boolean }
+        owner: { $ref: "#/components/schemas/Owner" }
+        for_sale: { type: boolean }
+        sale_percent: { type: integer }
+        sale_class: { $ref: "#/components/schemas/SaleClass" }
+        status: { type: string, enum: [held, sold, assigned] }
+        history:
+          type: array
+          items:
+            type: object
+            properties:
+              at: { type: string, format: date-time }
+              kind: { type: string }
+              note: { type: string }
+    ItemUpdate:
+      type: object
+      properties:
+        owner: { $ref: "#/components/schemas/Owner" }
+        for_sale: { type: boolean }
+        sale_percent: { type: integer, minimum: 0, maximum: 100 }
+        status: { type: string, enum: [held, sold, assigned] }
+        identified: { type: boolean }
+        masked: { type: boolean }
+        mask_label: { type: string }
+        identify_dc: { type: integer }
+        name: { type: string }
+        note: { type: string, description: "Recorded on the history event" }
+    LedgerEntry:
+      type: object
+      required: [id, kind, coins, at]
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [release, sale, split, assign, adjust, trade] }
+        coins: { $ref: "#/components/schemas/Currency" }
+        allocations:
+          type: array
+          description: Signed per-owner changes this entry makes to balances.
+          items:
+            type: object
+            properties:
+              owner: { $ref: "#/components/schemas/Owner" }
+              coins: { $ref: "#/components/schemas/Currency" }
+        note: { type: string }
+        at: { type: string, format: date-time }
+        item_ids: { type: array, items: { type: string }, description: "The items added (treasure) or sold (sale)" }
+    Trade:
+      type: object
+      required: [id, from, to, coins, status, created_at]
+      properties:
+        id: { type: string }
+        from: { $ref: "#/components/schemas/Owner" }
+        to: { $ref: "#/components/schemas/Owner" }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              qty: { type: integer, description: "How many of the item; absent is all of it" }
+        coins: { $ref: "#/components/schemas/Currency" }
+        status: { type: string, enum: [offered, accepted, declined, cancelled] }
+        note: { type: string }
+        created_at: { type: string, format: date-time }
+        resolved_at: { type: string, format: date-time }

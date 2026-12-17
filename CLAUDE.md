@@ -37,9 +37,17 @@ accepted beside `OIDC_AUDIENCE`, and only those tokens are scope-checked: `pt.re
 GET/HEAD, `pt.write` for the rest (403 otherwise). Their forwarded GM checks need
 lets-roll to accept that audience too (8l2c.4).
 
-Env: `OIDC_ISSUER` (required), `OIDC_AUDIENCE`, `ENV`, `PARTY_TABLE`,
+Env: `OIDC_ISSUER` (required), `OIDC_AUDIENCE` (required on Lambda, which refuses to start
+without it; only cmd/local may run with any aud), `ENV`, `PARTY_TABLE`,
 `LETS_ROLL_URL` (lets-roll's API host; defaults to `OIDC_ISSUER`, which stops
 being lets-roll at the auth-service cut-over).
+
+## API contract
+`openapi.yaml` (root symlink → `service/internal/api/openapi.yaml`, embedded and served at
+`/api/party/openapi.yaml`) is the public v1 contract (public-api.md). `TestOpenAPICoversEveryRoute`
+fails if a served route is missing from it or it documents one that isn't served. v1 is
+additive-only, so compat surface (e.g. trades' legacy `item_ids`) stays out. Lint:
+`npx -y @redocly/cli@latest lint openapi.yaml`.
 
 ## Data model
 Single DynamoDB table keyed `PARTY#<game_id>` / (`SETTINGS` | `ITEM#<ulid>` |
