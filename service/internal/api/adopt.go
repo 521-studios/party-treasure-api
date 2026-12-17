@@ -8,6 +8,9 @@ package api
 // party-local NPCs.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -329,7 +332,7 @@ func (h *handler) link(w http.ResponseWriter, r *http.Request, meta model.PartyM
 		return meta, false
 	}
 	linked := meta
-	linked.LetsRollGameID, linked.Relink, linked.Relinking = gameID, relink, true
+	linked.LetsRollGameID, linked.Relink, linked.Relinking, linked.RelinkID = gameID, relink, true, ulid.New()
 	// ponytail: a legacy party's very first write landing between HasPartyData and
 	// this transaction isn't conditioned against; close it with a GAME# ConditionCheck
 	// in the legacy write transactions if it ever matters (architect, 2026-12-17).
@@ -351,9 +354,9 @@ func (h *handler) link(w http.ResponseWriter, r *http.Request, meta model.PartyM
 // characters' coins, then their items, then unfreezes. Coins move after the
 // freeze so a write racing the link can't leave a balance behind; each step
 // re-reads, so a retry moves only what's left.
-// ponytail: a write that passed followAdoption just before the link committed can
-// still land after the coin move; a later re-POST of adopt sweeps it (balances
-// re-read), so add a "sweep" button only if that's ever seen.
+// ponytail: a coin write that passed followAdoption just before the link committed
+// and lands after the coin move stays on the old owner; condition ledger writes on
+// META if that's ever seen.
 func (h *handler) finishRelink(r *http.Request, meta model.PartyMeta) error {
 	ctx := r.Context()
 	ledger, err := h.cfg.Store.ListLedger(ctx, meta.ID)
@@ -361,7 +364,7 @@ func (h *handler) finishRelink(r *http.Request, meta model.PartyMeta) error {
 		return err
 	}
 	now := time.Now().UTC()
-	if e, ok := model.RelinkEntry(model.Balances(ledger), meta.Relink, ulid.New(), now); ok {
+	if e, ok := relinkEntry(meta, ledger, now); ok {
 		if err := h.cfg.Store.PutLedger(ctx, meta.ID, e); err != nil {
 			return err
 		}
@@ -386,10 +389,24 @@ func (h *handler) finishRelink(r *http.Request, meta model.PartyMeta) error {
 		}
 	}
 	_, err = h.cfg.Store.UpdateMeta(ctx, meta.ID, func(m model.PartyMeta) model.PartyMeta {
-		m.Relinking, m.Relink = false, nil
+		m.Relinking, m.Relink, m.RelinkID = false, nil, ""
 		return m
 	})
 	return err
+}
+
+// relinkEntry is the coin move for the balances in ledger. Its id is the adoption's
+// RelinkID plus a hash of the move, so two finishers computing the same move write
+// the same key and the second conflicts instead of moving the coins twice.
+func relinkEntry(meta model.PartyMeta, ledger []model.LedgerEntry, now time.Time) (model.LedgerEntry, bool) {
+	e, ok := model.RelinkEntry(model.Balances(ledger), meta.Relink, "", now)
+	if !ok {
+		return e, false
+	}
+	b, _ := json.Marshal(e.Allocations)
+	sum := sha256.Sum256(b)
+	e.ID = meta.RelinkID + "-" + hex.EncodeToString(sum[:4])
+	return e, true
 }
 
 // openTrades lists the ids of trades still offered; nil (after writing a 500)

@@ -22,6 +22,7 @@ type PartyMeta struct {
 	// party refuses other writes, and re-POSTing adopt finishes the job.
 	Relink    map[string]string `json:"relink,omitempty"`
 	Relinking bool              `json:"relinking,omitempty"`
+	RelinkID  string            `json:"relink_id,omitempty"`
 }
 
 // Character is one entry of a stub party's local roster. Its holdings are

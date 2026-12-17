@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/521studios/party-treasure-api/internal/letsroll"
 	"github.com/521studios/party-treasure-api/internal/model"
 	"github.com/521studios/party-treasure-api/internal/store"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 )
 
 // adoptFixture: GM "7" runs stub S1 with Ezren (played by "8", who plays Ezren in
@@ -61,6 +63,7 @@ func TestAdopt_ProposesThenLinksAndMovesHoldings(t *testing.T) {
 		t.Fatalf("losing_access = %v", p.LosingAccess)
 	}
 
+	want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/releases", `{"client_ulid":"R2","items":[{"ref":{"game_id":"g"},"name":"Shield","qty":1}]}`), http.StatusCreated, "pool item")
 	rec := do(t, r, http.MethodPost, "/api/party/parties/S1/adopt", `{"game_id":"1","map":{"ez":"2","va":""}}`)
 	want(t, rec, http.StatusOK, "adopt")
 	if got := decodeAs[partyView](t, rec); got.LetsRollGameID != "1" || got.ID != "S1" {
@@ -73,8 +76,11 @@ func TestAdopt_ProposesThenLinksAndMovesHoldings(t *testing.T) {
 		Ledger   []model.LedgerEntry
 		Balances map[string]model.Currency
 	}](t, do(t, r, http.MethodGet, "/api/party/parties/1/treasure", ""))
-	if len(tr.Items) != 1 || tr.Items[0].Owner != "CHARACTER#2" || tr.Items[0].History[len(tr.Items[0].History)-1].Kind != "relinked" {
-		t.Fatalf("items via game id = %+v", tr.Items)
+	for _, it := range tr.Items {
+		last := it.History[len(it.History)-1].Kind
+		if (it.Name == "Sword") != (it.Owner == "CHARACTER#2" && last == "relinked") || (it.Name == "Shield" && it.Owner != model.OwnerPool) {
+			t.Fatalf("items via game id = %+v", tr.Items)
+		}
 	}
 	if tr.Balances["CHARACTER#2"] != (model.Currency{GP: 5}) || !model.IsZeroCurrency(tr.Balances["CHARACTER#ez"]) {
 		t.Fatalf("balances = %+v", tr.Balances)
@@ -110,7 +116,7 @@ func TestAdopt_ProposesThenLinksAndMovesHoldings(t *testing.T) {
 	// A re-POST is a no-op 200; another game is refused; the proposal is closed.
 	want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/adopt", `{"game_id":"1","map":{"ez":"2"}}`), http.StatusOK, "re-adopt")
 	led, _ := st.ListLedger(ctx, "S1")
-	if n := len(led); n != 3 { // the release, the assign, one relink
+	if n := len(led); n != 4 { // two releases, the assign, one relink
 		t.Fatalf("re-adopt changed the ledger: %d entries", n)
 	}
 	want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/adopt", `{"game_id":"5","map":{}}`), http.StatusConflict, "adopt into another game")
@@ -266,4 +272,54 @@ func TestStoreAdopt_Conditions(t *testing.T) {
 			t.Fatalf("90 characters: %v", err)
 		}
 	})
+}
+
+// racingLedger lands the other finisher's entry right after this request reads
+// the ledger, so both computed the same move from the same balances.
+type racingLedger struct {
+	*memDynamo
+	land func()
+}
+
+func (d *racingLedger) Query(ctx context.Context, in *dynamodb.QueryInput, opts ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
+	out, err := d.memDynamo.Query(ctx, in, opts...)
+	if v, ok := in.ExpressionAttributeValues[":sk"]; ok && av(v) == "LEDGER#" && d.land != nil {
+		d.land()
+		d.land = nil
+	}
+	return out, err
+}
+
+// Two finishers computing the same coin move: the second conflicts (409) instead
+// of moving the coins again, and a retry then finds nothing left to move.
+func TestAdopt_SecondFinisherCannotMoveCoinsTwice(t *testing.T) {
+	_, mem, st := adoptFixture(t)
+	ctx := context.Background()
+	meta, err := st.UpdateMeta(ctx, "S1", func(m model.PartyMeta) model.PartyMeta {
+		m.LetsRollGameID, m.Relinking, m.RelinkID = "1", true, "01RELINK"
+		m.Relink = map[string]string{"CHARACTER#ez": "CHARACTER#2"}
+		return m
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	led, _ := st.ListLedger(ctx, "S1")
+	other, ok := relinkEntry(meta, led, time.Now())
+	if !ok {
+		t.Fatal("no coins to move")
+	}
+	race := &racingLedger{memDynamo: mem, land: func() {
+		if err := st.PutLedger(ctx, "S1", other); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	h := newHandlerMem(t, true, 0, mem)
+	h.cfg.Store = store.New(race, "t")
+	r := partyRoutes(h)
+	want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/adopt", `{"game_id":"1"}`), http.StatusConflict, "second finisher")
+	want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/adopt", `{"game_id":"1"}`), http.StatusOK, "retry")
+	led, _ = st.ListLedger(ctx, "S1")
+	if bal := model.Balances(led); bal["CHARACTER#2"] != (model.Currency{GP: 5}) || !model.IsZeroCurrency(bal["CHARACTER#ez"]) {
+		t.Fatalf("balances = %+v", bal)
+	}
 }
