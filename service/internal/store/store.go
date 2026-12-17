@@ -338,6 +338,10 @@ func conflictOr(err error) error {
 	if errors.As(err, &condFailed) {
 		return ErrConflict
 	}
+	var inFlight *types.TransactionConflictException // a read raced a transaction on the item
+	if errors.As(err, &inFlight) {
+		return ErrConflict
+	}
 	var canceled *types.TransactionCanceledException
 	if errors.As(err, &canceled) {
 		for _, r := range canceled.CancellationReasons {

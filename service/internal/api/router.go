@@ -62,6 +62,9 @@ func NewRouter(cfg Config) *chi.Mux {
 		// Stub parties (no Let's Roll game): anyone signed in may start one.
 		r.Post("/api/party/parties", h.createParty)
 		r.Get("/api/party/parties", h.listParties)
+		// Invite links: the token rides in the body so it never reaches a log.
+		r.Post("/api/party/invites/lookup", h.lookupInvite)
+		r.Post("/api/party/invites/claim", h.claimInvite)
 
 		// {gameID} is the party id: a lets-roll game id (legacy/linked) or a stub's.
 		r.Route("/api/party/parties/{gameID}", func(r chi.Router) {
@@ -70,6 +73,10 @@ func NewRouter(cfg Config) *chi.Mux {
 			r.With(h.requireMember).Get("/characters", h.listCharacters)
 			r.With(h.requireGM).Post("/characters", h.createCharacter)
 			r.With(h.requireGM).Patch("/characters/{charID}", h.renameCharacter)
+			r.With(h.requireMember).Post("/characters/{charID}/unclaim", h.unclaimCharacter)
+			r.With(h.requireGM).Put("/invite", h.putInvite)
+			r.With(h.requireGM).Get("/invite", h.getInvite)
+			r.With(h.requireGM).Delete("/invite", h.deleteInvite)
 
 			// Item lifecycle mutations (assign/for_sale/status/identify) are GM-only.
 			r.With(h.requireGM).Patch("/items/{itemID}", h.updateItem)

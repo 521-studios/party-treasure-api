@@ -29,10 +29,11 @@ type characterView struct {
 	Name    string `json:"name"`
 	Claimed bool   `json:"claimed"` // a player plays it; false = an NPC or unclaimed
 	Mine    bool   `json:"mine"`
+	NPC     bool   `json:"npc"`
 }
 
 func viewCharacter(c model.Character, sub string) characterView {
-	return characterView{ID: c.ID, Owner: c.Owner(), Name: c.Name, Claimed: c.OwnerSub != "", Mine: sub != "" && c.OwnerSub == sub}
+	return characterView{ID: c.ID, Owner: c.Owner(), Name: c.Name, Claimed: c.OwnerSub != "", Mine: sub != "" && c.OwnerSub == sub, NPC: c.NPC}
 }
 
 type createInput struct {
@@ -135,13 +136,16 @@ func (h *handler) listCharacters(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// createCharacter adds an NPC or a placeholder for a player to claim (GM only).
+// createCharacter adds a placeholder for a player to claim, or an NPC (GM only).
 // The character's id is its client_ulid, so a retry returns it with 200.
 func (h *handler) createCharacter(w http.ResponseWriter, r *http.Request) {
 	if !stubOnly(w, r) {
 		return
 	}
-	var in createInput
+	var in struct {
+		createInput
+		NPC bool `json:"npc"`
+	}
 	if !decodeBody(w, r, &in) {
 		return
 	}
@@ -149,7 +153,7 @@ func (h *handler) createCharacter(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, errBody(err.Error()))
 		return
 	}
-	c, created, err := h.cfg.Store.CreateCharacter(r.Context(), chi.URLParam(r, "gameID"), model.Character{ID: in.ClientULID, Name: in.Name})
+	c, created, err := h.cfg.Store.CreateCharacter(r.Context(), chi.URLParam(r, "gameID"), model.Character{ID: in.ClientULID, Name: in.Name, NPC: in.NPC})
 	if errors.Is(err, store.ErrConflict) {
 		writeJSON(w, http.StatusConflict, errBody("client_ulid is already another character"))
 		return
@@ -165,24 +169,40 @@ func (h *handler) createCharacter(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, code, viewCharacter(c, auth.Subject(r.Context())))
 }
 
-// renameCharacter changes a character's name (GM only).
+// renameCharacter changes a character's name and/or npc flag (GM only).
 func (h *handler) renameCharacter(w http.ResponseWriter, r *http.Request) {
 	if !stubOnly(w, r) {
 		return
 	}
 	var in struct {
-		Name string `json:"name"`
+		Name *string `json:"name"`
+		NPC  *bool   `json:"npc"`
 	}
 	if !decodeBody(w, r, &in) {
 		return
 	}
-	name, err := model.CleanName(in.Name)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, errBody(err.Error()))
+	if in.Name == nil && in.NPC == nil {
+		writeJSON(w, http.StatusBadRequest, errBody("give name, npc or both"))
 		return
 	}
+	var name string
+	if in.Name != nil {
+		var err error
+		if name, err = model.CleanName(*in.Name); err != nil {
+			writeJSON(w, http.StatusBadRequest, errBody(err.Error()))
+			return
+		}
+	}
 	c, err := h.cfg.Store.UpdateCharacter(r.Context(), chi.URLParam(r, "gameID"), chi.URLParam(r, "charID"),
-		func(c model.Character) (model.Character, error) { c.Name = name; return c, nil })
+		func(c model.Character) (model.Character, error) {
+			if in.Name != nil {
+				c.Name = name
+			}
+			if in.NPC != nil {
+				c.NPC = *in.NPC
+			}
+			return c, nil
+		})
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, errBody("no such character"))
