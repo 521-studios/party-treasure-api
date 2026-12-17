@@ -151,8 +151,9 @@ paths:
       tags: [parties]
       summary: Add a character (GM)
       description: |
-        An NPC, or a placeholder for a player to claim. The character's id is its
-        `client_ulid`, so a retry returns it with 200. Its holdings use the owner
+        A placeholder for a player to claim through the invite link, or (`npc`)
+        a character only the GM plays. The character's id is its `client_ulid`,
+        so a retry returns it with 200. Its holdings use the owner
         `CHARACTER#<id>`. A party linked to Let's Roll answers 409.
       x-scopes: [pt.write]
       requestBody:
@@ -165,6 +166,7 @@ paths:
               properties:
                 name: { $ref: "#/components/schemas/Name" }
                 client_ulid: { $ref: "#/components/schemas/ClientID" }
+                npc: { type: boolean, default: false }
       responses:
         "201": { $ref: "#/components/responses/Character" }
         "200": { $ref: "#/components/responses/Character" }
@@ -203,7 +205,8 @@ paths:
       summary: Unclaim a character
       description: |
         The character's player leaves it, or the GM takes it back; it becomes
-        unclaimed and keeps its holdings. A player who holds no other character
+        unclaimed and keeps its holdings. A player's unclaim of a character that
+        someone else has claimed since is a 409. A player who holds no other character
         leaves the party's "my parties" list. Unclaiming an unclaimed character
         returns it unchanged.
       x-scopes: [pt.write]
@@ -675,13 +678,14 @@ components:
         lets_roll_game_id: { type: string, description: "The linked Let's Roll game. Absent when the party has none." }
     Character:
       type: object
-      required: [id, owner, name, claimed, mine]
+      required: [id, owner, name, claimed, mine, npc]
       properties:
         id: { type: string }
         owner: { $ref: "#/components/schemas/Owner" }
         name: { type: string }
         claimed: { type: boolean, description: A player plays this character. False for an NPC or an unclaimed placeholder. }
         mine: { type: boolean, description: You play this character. }
+        npc: { type: boolean, description: "The GM's character: an invite link never offers it." }
     InviteToken: { type: string, pattern: "^[A-Za-z0-9_-]{43}$", description: "An invite token. Secret: keep it out of URLs and logs." }
     Invite:
       type: object

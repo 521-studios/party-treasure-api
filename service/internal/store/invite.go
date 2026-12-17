@@ -100,11 +100,15 @@ func (s *Store) PutInvite(ctx context.Context, inv model.PartyInvite) error {
 		if err != nil {
 			return err
 		}
+		items = append(items, s.put(row, cur["payload"]))
 		oldPtr, err := s.getPayload(ctx, inviteKey(old.Hash))
-		if err != nil {
+		switch {
+		case errors.Is(err, ErrNotFound): // already gone: nothing to revoke
+		case err != nil:
 			return err
+		default:
+			items = append(items, s.del(inviteKey(old.Hash), oldPtr["payload"]))
 		}
-		items = append(items, s.put(row, cur["payload"]), s.del(inviteKey(old.Hash), oldPtr["payload"]))
 	}
 	return s.transact(ctx, items...)
 }
@@ -119,11 +123,16 @@ func (s *Store) DeleteInvite(ctx context.Context, partyID string) error {
 	if err != nil {
 		return err
 	}
+	items := []types.TransactWriteItem{s.del(key(partyID, inviteSK), cur["payload"])}
 	ptr, err := s.getPayload(ctx, inviteKey(inv.Hash))
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrNotFound):
+	case err != nil:
 		return err
+	default:
+		items = append(items, s.del(inviteKey(inv.Hash), ptr["payload"]))
 	}
-	return s.transact(ctx, s.del(key(partyID, inviteSK), cur["payload"]), s.del(inviteKey(inv.Hash), ptr["payload"]))
+	return s.transact(ctx, items...)
 }
 
 // withMembership writes charWrite together with sub's membership row, after
@@ -170,6 +179,9 @@ func (s *Store) ClaimCharacter(ctx context.Context, partyID, id, sub string) (mo
 	c, err := decodePayload[model.Character](cur)
 	if err != nil {
 		return model.Character{}, err
+	}
+	if c.NPC {
+		return model.Character{}, ErrNotFound // not offered by the link, so not there
 	}
 	if c.OwnerSub == sub {
 		return c, nil
@@ -222,7 +234,9 @@ func (s *Store) AddOwnCharacter(ctx context.Context, partyID string, c model.Cha
 
 // UnclaimCharacter makes a character unowned again (the player left it). The
 // player's membership row goes with their last character, unless they're the GM.
-func (s *Store) UnclaimCharacter(ctx context.Context, partyID, id string) (model.Character, error) {
+// A non-empty owner must still hold it (ErrConflict otherwise): the caller was
+// authorised as that owner, and someone else may have claimed it since.
+func (s *Store) UnclaimCharacter(ctx context.Context, partyID, id, owner string) (model.Character, error) {
 	meta, err := s.GetMeta(ctx, partyID)
 	if err != nil {
 		return model.Character{}, err
@@ -236,6 +250,9 @@ func (s *Store) UnclaimCharacter(ctx context.Context, partyID, id string) (model
 		return model.Character{}, err
 	}
 	prev := c.OwnerSub
+	if owner != "" && prev != owner {
+		return model.Character{}, ErrConflict
+	}
 	if prev == "" {
 		return c, nil
 	}

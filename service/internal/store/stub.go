@@ -47,7 +47,7 @@ func createKey(sub, clientULID string) map[string]types.AttributeValue {
 func (s *Store) getPayload(ctx context.Context, k map[string]types.AttributeValue) (map[string]types.AttributeValue, error) {
 	out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(s.table), Key: k, ConsistentRead: aws.Bool(true)})
 	if err != nil {
-		return nil, err
+		return nil, conflictOr(err)
 	}
 	if out.Item == nil {
 		return nil, ErrNotFound
@@ -179,7 +179,7 @@ func (s *Store) CreateCharacter(ctx context.Context, partyID string, c model.Cha
 	if err != nil {
 		return model.Character{}, false, err
 	}
-	if got.Name != c.Name {
+	if got.Name != c.Name || got.NPC != c.NPC {
 		return model.Character{}, false, ErrConflict
 	}
 	return got, false, nil

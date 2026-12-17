@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -161,4 +163,92 @@ func TestInvite_DeadTokensAre404(t *testing.T) {
 	if l, _ := st.ListUserParties(ctx, "p1"); len(l) != 0 {
 		t.Fatalf("a dead token joined p1 to %+v", l)
 	}
+}
+
+func TestInvite_NPCsAndEdges(t *testing.T) {
+	mem := newMem()
+	r := stubRouter(t, mem)
+	id, tok := stubWithInvite(t, r)
+	P := "/api/party/parties/" + id
+	claim := func(body string) *httptest.ResponseRecorder {
+		return do(t, r, http.MethodPost, "/api/party/invites/claim", `{"token":"`+tok+`",`+body+`}`)
+	}
+	listed := func() int { return len(decodeAs[[]partyView](t, do(t, r, http.MethodGet, "/api/party/parties", ""))) }
+
+	asUser(t, "gm-sub", nil, func(t *testing.T) {
+		want(t, do(t, r, http.MethodPost, P+"/characters", `{"name":"Nix","client_ulid":"N","npc":true}`), http.StatusCreated, "add NPC")
+		if got := decodeAs[inviteLookup](t, do(t, r, http.MethodPost, "/api/party/invites/lookup", `{"token":"`+tok+`"}`)); !got.Party.AmGM {
+			t.Fatalf("GM's lookup = %+v", got.Party)
+		}
+		want(t, do(t, r, http.MethodPut, P+"/invite", `{"expires_in_days":-1}`), http.StatusBadRequest, "negative expiry")
+		// An unclaimed character unclaims to itself, and writes no membership.
+		want(t, do(t, r, http.MethodPost, P+"/characters/N/unclaim", ""), http.StatusOK, "unclaim an unowned NPC")
+		want(t, do(t, r, http.MethodPost, P+"/characters/nope/unclaim", ""), http.StatusNotFound, "unclaim unknown")
+	})
+	if l, _ := store.New(mem, "t").ListUserParties(context.Background(), ""); len(l) != 0 {
+		t.Fatalf("unclaiming an unowned character wrote %+v", l)
+	}
+
+	asUser(t, "p1", nil, func(t *testing.T) {
+		if got := decodeAs[inviteLookup](t, do(t, r, http.MethodPost, "/api/party/invites/lookup", `{"token":"`+tok+`"}`)); names(got.Characters) != "P" {
+			t.Fatalf("p1 is offered %s, want P (not the NPC)", names(got.Characters))
+		}
+		want(t, claim(`"character_id":"N"`), http.StatusNotFound, "claim the NPC")
+		want(t, claim(`"character_id":"nope"`), http.StatusNotFound, "claim unknown")
+		want(t, claim(`"character_id":"a#b"`), http.StatusBadRequest, "bad character_id")
+		// Two characters: leaving one keeps the party listed, leaving both drops it.
+		want(t, claim(`"character_id":"P"`), http.StatusOK, "claim P")
+		want(t, claim(`"name":"Rook","client_ulid":"R"`), http.StatusCreated, "make R")
+		want(t, do(t, r, http.MethodPost, P+"/characters/R/unclaim", ""), http.StatusOK, "leave R")
+		if listed() != 1 {
+			t.Fatal("leaving one of two characters dropped the party")
+		}
+	})
+	asUser(t, "p2", nil, func(t *testing.T) {
+		want(t, claim(`"name":"Pip","client_ulid":"P"`), http.StatusConflict, "same id and name, another player's")
+	})
+	asUser(t, "p1", nil, func(t *testing.T) {
+		want(t, do(t, r, http.MethodPost, P+"/characters/P/unclaim", ""), http.StatusOK, "leave P")
+		if listed() != 0 {
+			t.Fatal("leaving every character kept the party listed")
+		}
+	})
+	asUser(t, "", nil, func(t *testing.T) {
+		want(t, claim(`"character_id":"P"`), http.StatusUnauthorized, "no-sub claim")
+	})
+}
+
+// A player authorised as a character's owner can't free it once someone else holds it.
+func TestUnclaim_ChecksTheOwnerItWasAuthorisedAs(t *testing.T) {
+	st := store.New(newMem(), "t")
+	ctx := context.Background()
+	if _, _, err := st.CreateParty(ctx, model.PartyMeta{ID: "S1", Name: "Crew", GMSub: "gm-sub"}, "C1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.AddOwnCharacter(ctx, "S1", model.Character{ID: "X", Name: "X", OwnerSub: "p2"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UnclaimCharacter(ctx, "S1", "X", "p1"); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("stale unclaim = %v, want ErrConflict", err)
+	}
+}
+
+// A missing INVITE# pointer (the party row outlived it) doesn't wedge the GM.
+func TestInvite_MissingPointerStillRotatesAndRevokes(t *testing.T) {
+	mem := newMem()
+	r := stubRouter(t, mem)
+	id, _ := stubWithInvite(t, r)
+	drop := func() {
+		inv, err := store.New(mem, "t").GetInvite(context.Background(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		delete(mem.items, "INVITE#"+inv.Hash+"\x00INVITE")
+	}
+	asUser(t, "gm-sub", nil, func(t *testing.T) {
+		drop()
+		want(t, do(t, r, http.MethodPut, "/api/party/parties/"+id+"/invite", `{}`), http.StatusCreated, "rotate")
+		drop()
+		want(t, do(t, r, http.MethodDelete, "/api/party/parties/"+id+"/invite", ""), http.StatusNoContent, "revoke")
+	})
 }

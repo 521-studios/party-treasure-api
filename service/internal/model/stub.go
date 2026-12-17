@@ -26,6 +26,7 @@ type Character struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	OwnerSub string `json:"owner_sub,omitempty"`
+	NPC      bool   `json:"npc,omitempty"` // the GM's: an invite link never offers it
 }
 
 // Owner is the holder string items and ledger entries use for this character.

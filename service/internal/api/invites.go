@@ -173,7 +173,7 @@ func (h *handler) lookupInvite(w http.ResponseWriter, r *http.Request) {
 	sub := auth.Subject(r.Context())
 	out := inviteLookup{Party: partyView{ID: meta.ID, Name: meta.Name, AmGM: sub != "" && meta.GMSub == sub}, Characters: []characterView{}}
 	for _, c := range cs {
-		if c.OwnerSub == "" || c.OwnerSub == sub {
+		if !c.NPC && (c.OwnerSub == "" || c.OwnerSub == sub) {
 			out.Characters = append(out.Characters, viewCharacter(c, sub))
 		}
 	}
@@ -254,11 +254,15 @@ func (h *handler) unclaimCharacter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a, id := accessFrom(r.Context()), chi.URLParam(r, "charID")
-	if !a.gm && !a.owned[model.Character{ID: id}.Owner()] {
-		writeJSON(w, http.StatusForbidden, errBody("only the GM or this character's player can unclaim it"))
-		return
+	owner := "" // the GM may free anyone's
+	if !a.gm {
+		if !a.owned[model.Character{ID: id}.Owner()] {
+			writeJSON(w, http.StatusForbidden, errBody("only the GM or this character's player can unclaim it"))
+			return
+		}
+		owner = auth.Subject(r.Context())
 	}
-	c, err := h.cfg.Store.UnclaimCharacter(r.Context(), chi.URLParam(r, "gameID"), id)
+	c, err := h.cfg.Store.UnclaimCharacter(r.Context(), chi.URLParam(r, "gameID"), id, owner)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, errBody("no such character"))
