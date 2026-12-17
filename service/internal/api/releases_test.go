@@ -75,10 +75,17 @@ func conditionFailed() error {
 // conditions the store uses: "payload = :old" and "attribute_not_exists(pk)".
 func (m *memDynamo) TransactWriteItems(_ context.Context, in *dynamodb.TransactWriteItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
 	for _, ti := range in.TransactItems {
-		cur, exists := m.items[ck(ti.Put.Item)]
-		switch aws.ToString(ti.Put.ConditionExpression) {
+		var k, vals map[string]types.AttributeValue
+		var cond string
+		if ti.Put != nil {
+			k, cond, vals = ti.Put.Item, aws.ToString(ti.Put.ConditionExpression), ti.Put.ExpressionAttributeValues
+		} else {
+			k, cond, vals = ti.Delete.Key, aws.ToString(ti.Delete.ConditionExpression), ti.Delete.ExpressionAttributeValues
+		}
+		cur, exists := m.items[ck(k)]
+		switch cond {
 		case "payload = :old":
-			if !exists || av(cur["payload"]) != av(ti.Put.ExpressionAttributeValues[":old"]) {
+			if !exists || av(cur["payload"]) != av(vals[":old"]) {
 				return nil, conditionFailed()
 			}
 		case "attribute_not_exists(pk)":
@@ -88,7 +95,11 @@ func (m *memDynamo) TransactWriteItems(_ context.Context, in *dynamodb.TransactW
 		}
 	}
 	for _, ti := range in.TransactItems {
-		m.items[ck(ti.Put.Item)] = ti.Put.Item
+		if ti.Put != nil {
+			m.items[ck(ti.Put.Item)] = ti.Put.Item
+		} else {
+			delete(m.items, ck(ti.Delete.Key))
+		}
 	}
 	return &dynamodb.TransactWriteItemsOutput{}, nil
 }
@@ -106,11 +117,17 @@ func partyRoutes(h *handler) http.Handler {
 	})
 	r.Post("/api/party/parties", h.createParty)
 	r.Get("/api/party/parties", h.listParties)
+	r.Post("/api/party/invites/lookup", h.lookupInvite)
+	r.Post("/api/party/invites/claim", h.claimInvite)
 	r.Route("/api/party/parties/{gameID}", func(r chi.Router) {
 		r.With(h.requireMember).Get("/", h.getParty)
 		r.With(h.requireMember).Get("/characters", h.listCharacters)
 		r.With(h.requireGM).Post("/characters", h.createCharacter)
 		r.With(h.requireGM).Patch("/characters/{charID}", h.renameCharacter)
+		r.With(h.requireMember).Post("/characters/{charID}/unclaim", h.unclaimCharacter)
+		r.With(h.requireGM).Put("/invite", h.putInvite)
+		r.With(h.requireGM).Get("/invite", h.getInvite)
+		r.With(h.requireGM).Delete("/invite", h.deleteInvite)
 		r.With(h.requireReleaseAuth).Post("/releases", h.createRelease)
 		r.With(h.requireGM).Patch("/items/{itemID}", h.updateItem)
 		r.With(h.requireGM).Post("/items/{itemID}/sell", h.sellItem)

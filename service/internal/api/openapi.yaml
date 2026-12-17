@@ -196,6 +196,129 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
 
+  /api/party/parties/{gameID}/characters/{charID}/unclaim:
+    parameters: [{ $ref: "#/components/parameters/gameID" }, { name: charID, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [parties]
+      summary: Unclaim a character
+      description: |
+        The character's player leaves it, or the GM takes it back; it becomes
+        unclaimed and keeps its holdings. A player who holds no other character
+        leaves the party's "my parties" list. Unclaiming an unclaimed character
+        returns it unchanged.
+      x-scopes: [pt.write]
+      responses:
+        "200": { $ref: "#/components/responses/Character" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/party/parties/{gameID}/invite:
+    parameters: [{ $ref: "#/components/parameters/gameID" }]
+    put:
+      tags: [parties]
+      summary: Make the party's invite link (GM)
+      description: |
+        Makes a new invite token and revokes the old one. The token is in this
+        response only: just its hash is stored. Share it as a link; send it back
+        in request bodies, never in a URL. A party linked to Let's Roll answers 409.
+      x-scopes: [pt.write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                expires_in_days: { type: integer, minimum: 0, maximum: 365, description: "0 or absent: never expires" }
+      responses:
+        "201": { $ref: "#/components/responses/Invite" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+    get:
+      tags: [parties]
+      summary: Whether the party has an invite link (GM)
+      description: When it was made and when it expires. The token can't be shown again.
+      x-scopes: [pt.read]
+      responses:
+        "200": { $ref: "#/components/responses/Invite" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+    delete:
+      tags: [parties]
+      summary: Revoke the party's invite link (GM)
+      x-scopes: [pt.write]
+      responses:
+        "204": { description: Revoked }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/party/invites/lookup:
+    post:
+      tags: [parties]
+      summary: See an invite link's party
+      description: |
+        The party and the characters the caller can pick: the unclaimed ones and
+        their own. An unknown, revoked or expired token, or one for a party now
+        linked to Let's Roll, is a 404.
+      x-scopes: [pt.write]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [token], properties: { token: { $ref: "#/components/schemas/InviteToken" } } } } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [party, characters]
+                properties:
+                  party: { $ref: "#/components/schemas/Party" }
+                  characters: { type: array, items: { $ref: "#/components/schemas/Character" } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/party/invites/claim:
+    post:
+      tags: [parties]
+      summary: Join a party through its invite link
+      description: |
+        Claims `character_id` (an unclaimed character), or makes a new character
+        the caller plays from `name` and `client_ulid` (its id, so a retry is a
+        200). Claiming one the caller already holds returns it; one someone else
+        holds is a 409. Token failures are a 404, as in lookup.
+      x-scopes: [pt.write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { $ref: "#/components/schemas/InviteToken" }
+                character_id: { type: string }
+                name: { $ref: "#/components/schemas/Name" }
+                client_ulid: { $ref: "#/components/schemas/ClientID" }
+      responses:
+        "201": { $ref: "#/components/responses/Joined" }
+        "200": { $ref: "#/components/responses/Joined" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
   /api/party/parties/{gameID}/treasure:
     parameters: [{ $ref: "#/components/parameters/gameID" }]
     get:
@@ -504,6 +627,17 @@ components:
     Settings: { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Settings" } } } }
     Party: { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Party" } } } }
     Character: { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Character" } } } }
+    Invite: { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Invite" } } } }
+    Joined:
+      description: OK
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [party, character]
+            properties:
+              party: { $ref: "#/components/schemas/Party" }
+              character: { $ref: "#/components/schemas/Character" }
     Trade: { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Trade" } } } }
     BadRequest: { description: The request is invalid, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
     Unauthorized: { description: No valid access token, content: { application/json: { schema: { $ref: "#/components/schemas/AuthError" } } } }
@@ -548,6 +682,14 @@ components:
         name: { type: string }
         claimed: { type: boolean, description: A player plays this character. False for an NPC or an unclaimed placeholder. }
         mine: { type: boolean, description: You play this character. }
+    InviteToken: { type: string, pattern: "^[A-Za-z0-9_-]{43}$", description: "An invite token. Secret: keep it out of URLs and logs." }
+    Invite:
+      type: object
+      required: [created_at]
+      properties:
+        token: { $ref: "#/components/schemas/InviteToken", description: "Only in the response that made it" }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time, description: Absent when it never expires }
     ClientID:
       type: string
       pattern: "^[0-9A-Za-z_-]{1,64}$"

@@ -47,3 +47,15 @@ var idRE = regexp.MustCompile(`^[0-9A-Za-z_-]{1,64}$`)
 // ValidID bounds a client-supplied id (client_ulid, character id): 1–64 of
 // [0-9A-Za-z_-]. Ids are opaque; nothing else about their shape is checked.
 func ValidID(id string) bool { return idRE.MatchString(id) }
+
+// PartyInvite is a stub's invite link. Only the token's sha256 is stored: the
+// token itself is shown once, to the GM who made it.
+type PartyInvite struct {
+	Hash      string     `json:"hash"`
+	PartyID   string     `json:"party_id"`
+	CreatedAt time.Time  `json:"created_at"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+}
+
+// Live reports whether the link still works at now.
+func (i PartyInvite) Live(now time.Time) bool { return i.ExpiresAt == nil || now.Before(*i.ExpiresAt) }
