@@ -84,8 +84,9 @@ paths:
       tags: [treasure]
       summary: The party's items, coin ledger and balances (any member)
       description: |
-        A player sees a masked, unidentified item without its identity: no `ref` or
-        `variant`, and its `name` is the mask label. The GM sees everything.
+        A player sees a masked, unidentified item without its identity: `ref` is an
+        empty object, `variant` is absent, and `name` is the mask label (or
+        "Unidentified Item"). The GM sees everything.
       x-scopes: [pt.read]
       responses:
         "200":
@@ -121,14 +122,16 @@ paths:
           application/json:
             schema:
               type: object
-              required: [client_ulid, coins]
+              required: [client_ulid]
               properties:
                 client_ulid: { $ref: "#/components/schemas/ClientULID" }
                 items:
                   type: array
                   maxItems: 99
                   items: { $ref: "#/components/schemas/ItemInput" }
-                coins: { $ref: "#/components/schemas/Currency" }
+                coins:
+                  $ref: "#/components/schemas/Currency"
+                  description: Coins for the pool, each >= 0; omitted is none.
       responses:
         "201": { $ref: "#/components/responses/Receipt" }
         "200": { $ref: "#/components/responses/Receipt" }
@@ -199,6 +202,8 @@ paths:
         - `assign`: from the pool to one character (`to`).
         - `split`: from the pool, evenly among characters (`among`).
         - `adjust`: a signed correction to one owner's balance (`owner`); coins may be negative.
+
+        `assign` and `split` take coins >= 0. Coins that are all zero are a 400.
 
         Idempotent by `client_ulid` when given (a replay is a 200).
       x-scopes: [pt.write]
@@ -298,7 +303,7 @@ paths:
                     required: [id]
                     properties:
                       id: { type: string }
-                      qty: { type: integer, minimum: 1 }
+                      qty: { type: integer, minimum: 1, description: "How many of the item; omitted is all of it" }
                 coins: { $ref: "#/components/schemas/Currency" }
                 note: { type: string }
                 client_ulid: { $ref: "#/components/schemas/ClientULID" }
@@ -314,15 +319,14 @@ paths:
 
   /api/party/parties/{gameID}/trades/{tradeID}/accept:
     parameters: [{ $ref: "#/components/parameters/gameID" }, { $ref: "#/components/parameters/tradeID" }]
-    post: &resolve
+    post:
       tags: [trades]
-      summary: Accept, decline or cancel an offered trade
+      summary: Accept a trade (its recipient, or the GM)
       description: |
-        The recipient (or the GM) accepts or declines; the offerer (or the GM)
-        cancels. Accepting re-checks that `from` still has the items and coins, and
-        moves them in one write; a stale offer is a 409.
+        Re-checks that `from` still has the items and coins, then moves them in one
+        write. A stale offer is a 409.
       x-scopes: [pt.write]
-      responses:
+      responses: &resolveResponses
         "200": { $ref: "#/components/responses/Trade" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -331,10 +335,18 @@ paths:
         "502": { $ref: "#/components/responses/LetsRollDown" }
   /api/party/parties/{gameID}/trades/{tradeID}/decline:
     parameters: [{ $ref: "#/components/parameters/gameID" }, { $ref: "#/components/parameters/tradeID" }]
-    post: *resolve
+    post:
+      tags: [trades]
+      summary: Decline a trade (its recipient, or the GM)
+      x-scopes: [pt.write]
+      responses: *resolveResponses
   /api/party/parties/{gameID}/trades/{tradeID}/cancel:
     parameters: [{ $ref: "#/components/parameters/gameID" }, { $ref: "#/components/parameters/tradeID" }]
-    post: *resolve
+    post:
+      tags: [trades]
+      summary: Cancel a trade (its offerer, or the GM)
+      x-scopes: [pt.write]
+      responses: *resolveResponses
 
 components:
   securitySchemes:
@@ -428,9 +440,11 @@ components:
         price_cp: { type: integer, description: "Composed copper price of a derived item" }
     ItemInput:
       type: object
-      required: [name, qty]
+      required: [ref, qty]
       properties:
-        ref: { $ref: "#/components/schemas/ContentRef" }
+        ref:
+          $ref: "#/components/schemas/ContentRef"
+          description: Must name content (a `game_id`, a `base` or custom `json`); an empty ref is a 400.
         variant: { type: string, description: "The chosen stat-block variant, by name; empty is the base item" }
         name: { type: string }
         qty: { type: integer, minimum: 1 }
@@ -509,7 +523,7 @@ components:
             type: object
             properties:
               id: { type: string }
-              qty: { type: integer }
+              qty: { type: integer, description: "How many of the item; absent is all of it" }
         coins: { $ref: "#/components/schemas/Currency" }
         status: { type: string, enum: [offered, accepted, declined, cancelled] }
         note: { type: string }

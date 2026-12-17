@@ -37,7 +37,8 @@ accepted beside `OIDC_AUDIENCE`, and only those tokens are scope-checked: `pt.re
 GET/HEAD, `pt.write` for the rest (403 otherwise). Their forwarded GM checks need
 lets-roll to accept that audience too (8l2c.4).
 
-Env: `OIDC_ISSUER` (required), `OIDC_AUDIENCE`, `ENV`, `PARTY_TABLE`,
+Env: `OIDC_ISSUER` (required), `OIDC_AUDIENCE` (required on Lambda, which refuses to start
+without it; only cmd/local may run with any aud), `ENV`, `PARTY_TABLE`,
 `LETS_ROLL_URL` (lets-roll's API host; defaults to `OIDC_ISSUER`, which stops
 being lets-roll at the auth-service cut-over).
 
