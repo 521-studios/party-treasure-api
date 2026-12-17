@@ -4,11 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/521studios/party-treasure-api/internal/letsroll"
 	"github.com/521studios/party-treasure-api/internal/model"
 )
+
+// createFails, when set, is the status and body the stub answers POST /api/v1/games with.
+var createFails struct {
+	code int
+	body string
+}
 
 // lastCreate is what the lets-roll stub's POST /api/v1/games last received.
 var lastCreate struct {
@@ -22,6 +30,11 @@ var lastCreate struct {
 // source_character_id, all held by the GM (testSub). testRoster becomes them.
 func createGameServer(w http.ResponseWriter, r *http.Request) {
 	lastCreate.calls++
+	if createFails.code != 0 {
+		w.WriteHeader(createFails.code)
+		_, _ = w.Write([]byte(createFails.body))
+		return
+	}
 	_ = json.NewDecoder(r.Body).Decode(&lastCreate.body)
 	lastCreate.authz, lastCreate.svc, lastCreate.access = r.Header.Get("Authorization"), r.Header.Get("X-Service-Token"), r.Header.Get("X-Access-Token")
 	type ch struct {
@@ -98,4 +111,84 @@ func TestCreateGame_OpenTradesRefusedBeforeLetsRoll(t *testing.T) {
 	if lastCreate.calls != 0 {
 		t.Fatal("lets-roll was asked to create a game the link would refuse")
 	}
+}
+
+func TestCreateGame_Refusals(t *testing.T) {
+	t.Run("only the GM", func(t *testing.T) {
+		r, _, _ := adoptFixture(t)
+		lastCreate.calls = 0
+		asUser(t, "8", testRoster, func(t *testing.T) {
+			want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/lets-roll-game", ""), http.StatusForbidden, "player creates a game")
+		})
+		if lastCreate.calls != 0 {
+			t.Fatal("lets-roll was called for a player")
+		}
+	})
+	t.Run("a legacy party is already a game", func(t *testing.T) {
+		r, _, _ := adoptFixture(t)
+		want(t, do(t, r, http.MethodPost, "/api/party/parties/1/lets-roll-game", ""), http.StatusConflict, "create from a legacy party")
+	})
+	for _, c := range []struct {
+		name       string
+		code       int
+		body, want string
+		status     int
+	}{
+		{"lets-roll's 422 is a 400 with its reason", http.StatusUnprocessableEntity, `{"error":"at most 100 characters"}`, "at most 100 characters", http.StatusBadRequest},
+		{"lets-roll's 403 is a 403", http.StatusForbidden, ``, "refused to create", http.StatusForbidden},
+		{"lets-roll's 500 is a 502", http.StatusInternalServerError, ``, "could not reach", http.StatusBadGateway},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, _, st := adoptFixture(t)
+			createFails.code, createFails.body = c.code, c.body
+			t.Cleanup(func() { createFails.code, createFails.body = 0, "" })
+			rec := do(t, r, http.MethodPost, "/api/party/parties/S1/lets-roll-game", "")
+			want(t, rec, c.status, c.name)
+			if !strings.Contains(rec.Body.String(), c.want) {
+				t.Fatalf("body = %s", rec.Body)
+			}
+			if m, _ := st.GetMeta(context.Background(), "S1"); m.LetsRollGameID != "" {
+				t.Fatalf("linked after a failed create: %+v", m)
+			}
+		})
+	}
+}
+
+// A link interrupted mid-move finishes from POST /lets-roll-game too, without
+// asking lets-roll again (followAdoption lets it through while relinking).
+func TestCreateGame_FinishesAnInterruptedLink(t *testing.T) {
+	r, _, st := adoptFixture(t)
+	ctx := context.Background()
+	want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/lets-roll-game", ""), http.StatusOK, "create game")
+	items, _ := st.ListItems(ctx, "S1")
+	if _, err := st.UpdateItem(ctx, "S1", items[0].ID, func(it model.Item) (model.Item, error) { it.Owner = "CHARACTER#ez"; return it, nil }); err != nil {
+		t.Fatal(err)
+	}
+	to := lastCreateID(t, "ez")
+	if _, err := st.UpdateMeta(ctx, "S1", func(m model.PartyMeta) model.PartyMeta {
+		m.Relinking, m.Relink = true, map[string]string{"CHARACTER#ez": to}
+		return m
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lastCreate.calls = 0
+	want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/lets-roll-game", ""), http.StatusOK, "finish via create")
+	if items, _ = st.ListItems(ctx, "S1"); items[0].Owner != to {
+		t.Fatalf("sword owner after finish = %s, want %s", items[0].Owner, to)
+	}
+	if m, _ := st.GetMeta(ctx, "S1"); m.Relinking || lastCreate.calls != 0 {
+		t.Fatalf("relinking %v, lets-roll calls %d", m.Relinking, lastCreate.calls)
+	}
+}
+
+// lastCreateID is the owner key of the game character the stub created for src.
+func lastCreateID(t *testing.T, src string) string {
+	t.Helper()
+	for i, c := range lastCreate.body.Characters {
+		if c.SourceCharacterID == src {
+			return "CHARACTER#" + strconv.Itoa(101+i)
+		}
+	}
+	t.Fatalf("no created character for %s", src)
+	return ""
 }

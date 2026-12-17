@@ -3,6 +3,7 @@ package svctoken
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -84,5 +85,20 @@ func TestSource_ErrorsAreErrors(t *testing.T) {
 			t.Errorf("%s: want an error", name)
 		}
 		srv.Close()
+	}
+}
+
+// A caller queued behind a fetch gives up when its own ctx ends.
+func TestToken_WaiterHonoursContext(t *testing.T) {
+	s := New("https://auth.test", "c", "x", "scope")
+	s.sem <- struct{}{} // a fetch in flight
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := s.Token(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want deadline exceeded", err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("waited %v", d)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/521studios/party-treasure-api/internal/auth"
 	"github.com/521studios/party-treasure-api/internal/letsroll"
@@ -61,7 +62,7 @@ func BuildConfig(ctx context.Context, envDefault string) (Config, error) {
 	// own service token (lr:create-game). Its secret is written by 521-auth's client
 	// registration and only this API reads it. If it can't be read, create-game
 	// sends the GM's token alone, which lets-roll also accepts.
-	if issuer != lrURL {
+	if strings.TrimRight(issuer, "/") != strings.TrimRight(lrURL, "/") {
 		if src, err := clientTokens(ctx, secretsmanager.NewFromConfig(awsCfg), issuer, env); err != nil {
 			slog.Error("create-game service token off: no client credentials", "err", err)
 		} else {

@@ -45,7 +45,6 @@ func (h *handler) followAdoption(next http.Handler) http.Handler {
 	})
 }
 
-// finishesLink: the two routes that may finish an interrupted link.
 func finishesLink(r *http.Request) bool {
 	return strings.HasSuffix(r.URL.Path, "/adopt") || strings.HasSuffix(r.URL.Path, "/lets-roll-game")
 }
@@ -329,10 +328,7 @@ func (h *handler) link(w http.ResponseWriter, r *http.Request, meta model.PartyM
 		writeJSON(w, http.StatusBadRequest, errBody(bad))
 		return meta, false
 	}
-	if open := h.openTrades(w, r, meta.ID); open == nil {
-		return meta, false
-	} else if len(open) > 0 {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "resolve the open trades first", "open_trades": open})
+	if !h.noOpenTrades(w, r, meta.ID) {
 		return meta, false
 	}
 	hash := ""
@@ -427,6 +423,15 @@ func relinkEntry(meta model.PartyMeta, ledger []model.LedgerEntry, now time.Time
 
 // openTrades lists the ids of trades still offered; nil (after writing a 500)
 // when the trades can't be read.
+// noOpenTrades writes the 409 (listing them) or a 500 unless the party has no open trades.
+func (h *handler) noOpenTrades(w http.ResponseWriter, r *http.Request, partyID string) bool {
+	open := h.openTrades(w, r, partyID)
+	if len(open) > 0 {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "resolve the open trades first", "open_trades": open})
+	}
+	return open != nil && len(open) == 0
+}
+
 func (h *handler) openTrades(w http.ResponseWriter, r *http.Request, partyID string) []string {
 	ts, err := h.cfg.Store.ListTrades(r.Context(), partyID)
 	if err != nil {
@@ -465,10 +470,7 @@ func (h *handler) createGame(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Fail before lets-roll makes a game the link would then refuse.
-	if open := h.openTrades(w, r, meta.ID); open == nil {
-		return
-	} else if len(open) > 0 {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "resolve the open trades first", "open_trades": open})
+	if !h.noOpenTrades(w, r, meta.ID) {
 		return
 	}
 	chars, err := h.cfg.Store.ListCharacters(ctx, meta.ID)
@@ -477,32 +479,44 @@ func (h *handler) createGame(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in := letsroll.NewGame{Name: meta.Name, SourcePartyID: meta.ID, Characters: []letsroll.NewCharacter{}}
-	known := map[string]bool{}
 	for _, c := range chars {
 		in.Characters = append(in.Characters, letsroll.NewCharacter{Name: c.Name, OwnerSub: c.OwnerSub, SourceCharacterID: c.ID})
-		known[c.ID] = true
 	}
 	game, err := h.cfg.LetsRoll.CreateGame(ctx, auth.RawToken(ctx), in)
-	var invalid *letsroll.InvalidError
-	switch {
-	case errors.As(err, &invalid):
-		writeJSON(w, http.StatusBadRequest, errBody("Let's Roll refused the game: "+invalid.Message))
-		return
-	case errors.Is(err, letsroll.ErrForbidden):
-		writeJSON(w, http.StatusForbidden, errBody("Let's Roll refused to create the game"))
-		return
-	case err != nil:
-		slog.ErrorContext(ctx, "lets-roll create game failed", "party", meta.ID, "error", err)
-		writeJSON(w, http.StatusBadGateway, errBody("could not reach Let's Roll"))
+	if err != nil {
+		createFailed(w, r, meta.ID, err)
 		return
 	}
-	// ponytail: a replayed game (a retry) has the roster of the first try; a
-	// character added since isn't in it and stays here as an NPC.
+	h.adoptInto(w, r, strconv.Itoa(game.Game.ID), createdMap(chars, game))
+}
+
+// createdMap maps each stub character to the game character that echoes its id.
+// ponytail: a replayed game (a retry) has the roster of the first try; a
+// character added since isn't in it and stays here as an NPC.
+func createdMap(chars []model.Character, game letsroll.CreatedGame) map[string]string {
+	known := map[string]bool{}
+	for _, c := range chars {
+		known[c.ID] = true
+	}
 	m := map[string]string{}
 	for _, c := range game.Characters {
 		if known[c.SourceCharacterID] {
 			m[c.SourceCharacterID] = strconv.Itoa(c.ID)
 		}
 	}
-	h.adoptInto(w, r, strconv.Itoa(game.Game.ID), m)
+	return m
+}
+
+// createFailed writes lets-roll's refusal of a create-game call.
+func createFailed(w http.ResponseWriter, r *http.Request, partyID string, err error) {
+	var invalid *letsroll.InvalidError
+	switch {
+	case errors.As(err, &invalid):
+		writeJSON(w, http.StatusBadRequest, errBody("Let's Roll refused the game: "+invalid.Message))
+	case errors.Is(err, letsroll.ErrForbidden):
+		writeJSON(w, http.StatusForbidden, errBody("Let's Roll refused to create the game"))
+	default:
+		slog.ErrorContext(r.Context(), "lets-roll create game failed", "party", partyID, "error", err)
+		writeJSON(w, http.StatusBadGateway, errBody("could not reach Let's Roll"))
+	}
 }

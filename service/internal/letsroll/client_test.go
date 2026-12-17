@@ -157,3 +157,41 @@ func TestCreateGame_422CarriesLetsRollsReason(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+type failingService struct{}
+
+func (failingService) Token(context.Context) (string, error) { return "", errors.New("invalid_client") }
+
+func TestCreateGame_Failures(t *testing.T) {
+	var calls int
+	code, body := 0, ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL)
+	c.Service = failingService{}
+	if _, err := c.CreateGame(context.Background(), "user", NewGame{Name: "Crew"}); err == nil || calls != 0 {
+		t.Fatalf("no service token: err %v, calls %d", err, calls)
+	}
+	c.Service = nil
+	var inv *InvalidError
+	for _, tc := range []struct {
+		code int
+		body string
+		ok   func(error) bool
+	}{
+		{http.StatusForbidden, ``, func(err error) bool { return errors.Is(err, ErrForbidden) }},
+		{http.StatusInternalServerError, ``, func(err error) bool { return err != nil && !errors.Is(err, ErrForbidden) && !errors.As(err, &inv) }},
+		{http.StatusCreated, `{"game":{},"characters":[]}`, func(err error) bool { return err != nil }},
+		{http.StatusUnprocessableEntity, `not json`, func(err error) bool { return errors.As(err, &inv) && inv.Message == "the request was invalid" }},
+	} {
+		code, body = tc.code, tc.body
+		if _, err := c.CreateGame(context.Background(), "user", NewGame{Name: "Crew"}); !tc.ok(err) {
+			t.Errorf("status %d body %q: err = %v", tc.code, tc.body, err)
+		}
+	}
+}

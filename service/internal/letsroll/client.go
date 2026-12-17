@@ -1,6 +1,5 @@
-// Package letsroll is a thin client for lets-roll's /api/v1, used to authorize
-// campaign operations. encounter-builder-api owns no notion of who runs a game;
-// it forwards the caller's bearer to lets-roll and trusts lets-roll's answer.
+// Package letsroll is a thin client for lets-roll's /api/v1: GM and membership
+// checks (forwarding the caller's bearer) and creating a game.
 package letsroll
 
 import (
@@ -125,7 +124,9 @@ func (c *Client) do(req *http.Request, what string, out any) (int, error) {
 		var e struct {
 			Error string `json:"error"`
 		}
-		_ = json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&e)
+		if json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&e) != nil || e.Error == "" {
+			e.Error = "the request was invalid"
+		}
 		return resp.StatusCode, &InvalidError{Message: e.Error}
 	default:
 		return resp.StatusCode, fmt.Errorf("letsroll: unexpected status %d for %s", resp.StatusCode, what)
@@ -186,6 +187,8 @@ func (c *Client) CreateGame(ctx context.Context, bearer string, in NewGame) (Cre
 	} else {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	_, err = c.do(req, "create game", &out)
+	if _, err = c.do(req, "create game", &out); err == nil && out.Game.ID == 0 {
+		err = fmt.Errorf("letsroll: create game: no game id in the answer")
+	}
 	return out, err
 }
