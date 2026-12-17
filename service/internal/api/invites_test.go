@@ -267,8 +267,31 @@ func TestCharacter_NPCFlagOnRetryAndPatch(t *testing.T) {
 		if c := decodeAs[characterView](t, rec); !c.NPC || c.Name != "Pip" {
 			t.Fatalf("after marking = %+v", c)
 		}
+		if c := decodeAs[characterView](t, do(t, r, http.MethodPatch, P+"/characters/P", `{"name":"Pippa"}`)); !c.NPC {
+			t.Fatalf("a rename cleared npc: %+v", c)
+		}
+		want(t, do(t, r, http.MethodPatch, P+"/characters/P", `{"name":""}`), http.StatusBadRequest, "empty name")
 	})
 	asUser(t, "p1", nil, func(t *testing.T) {
 		want(t, do(t, r, http.MethodPost, "/api/party/invites/claim", `{"token":"`+tok+`","character_id":"P"}`), http.StatusNotFound, "claim a marked NPC")
+	})
+	asUser(t, "gm-sub", nil, func(t *testing.T) {
+		if c := decodeAs[characterView](t, do(t, r, http.MethodPatch, P+"/characters/P", `{"npc":false}`)); c.NPC {
+			t.Fatalf("unmarking left npc set: %+v", c)
+		}
+	})
+	// Marked an NPC while claimed, P stays its player's: offered to them, and
+	// their claim retry still answers 200.
+	asUser(t, "p1", nil, func(t *testing.T) {
+		want(t, do(t, r, http.MethodPost, "/api/party/invites/claim", `{"token":"`+tok+`","character_id":"P"}`), http.StatusOK, "claim the unmarked P")
+	})
+	asUser(t, "gm-sub", nil, func(t *testing.T) {
+		want(t, do(t, r, http.MethodPatch, P+"/characters/P", `{"npc":true}`), http.StatusOK, "mark the claimed P")
+	})
+	asUser(t, "p1", nil, func(t *testing.T) {
+		if got := decodeAs[inviteLookup](t, do(t, r, http.MethodPost, "/api/party/invites/lookup", `{"token":"`+tok+`"}`)); names(got.Characters) != "P" {
+			t.Fatalf("p1 is offered %q, want their own P", names(got.Characters))
+		}
+		want(t, do(t, r, http.MethodPost, "/api/party/invites/claim", `{"token":"`+tok+`","character_id":"P"}`), http.StatusOK, "retry claim of own NPC-marked P")
 	})
 }

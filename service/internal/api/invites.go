@@ -173,7 +173,7 @@ func (h *handler) lookupInvite(w http.ResponseWriter, r *http.Request) {
 	sub := auth.Subject(r.Context())
 	out := inviteLookup{Party: partyView{ID: meta.ID, Name: meta.Name, AmGM: sub != "" && meta.GMSub == sub}, Characters: []characterView{}}
 	for _, c := range cs {
-		if !c.NPC && (c.OwnerSub == "" || c.OwnerSub == sub) {
+		if c.OwnerSub == sub || (c.OwnerSub == "" && !c.NPC) {
 			out.Characters = append(out.Characters, viewCharacter(c, sub))
 		}
 	}

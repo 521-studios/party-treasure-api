@@ -20,8 +20,8 @@ type PartyMeta struct {
 }
 
 // Character is one entry of a stub party's local roster. Its holdings are
-// owned by "CHARACTER#<ID>", like a lets-roll character's. No OwnerSub = an NPC
-// or a placeholder a player hasn't claimed.
+// owned by "CHARACTER#<ID>", like a lets-roll character's. No OwnerSub =
+// nobody plays it: an NPC, or a placeholder a player hasn't claimed.
 type Character struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`

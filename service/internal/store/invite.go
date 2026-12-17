@@ -180,11 +180,11 @@ func (s *Store) ClaimCharacter(ctx context.Context, partyID, id, sub string) (mo
 	if err != nil {
 		return model.Character{}, err
 	}
-	if c.NPC {
-		return model.Character{}, ErrNotFound // not offered by the link, so not there
-	}
 	if c.OwnerSub == sub {
 		return c, nil
+	}
+	if c.NPC {
+		return model.Character{}, ErrNotFound // not offered by the link, so not there
 	}
 	if c.OwnerSub != "" {
 		return model.Character{}, ErrConflict
