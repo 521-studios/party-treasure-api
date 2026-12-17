@@ -243,3 +243,43 @@ func TestUpdateCharacter_LostRaceIsConflict(t *testing.T) {
 		t.Fatalf("lost race = %v, want ErrConflict", err)
 	}
 }
+
+func TestCreateParty_RefusesTokenWithNoSubject(t *testing.T) {
+	r := stubRouter(t, newMem())
+	asUser(t, "", nil, func(t *testing.T) {
+		want(t, do(t, r, http.MethodPost, "/api/party/parties", `{"name":"Crew","client_ulid":"C1"}`), http.StatusUnauthorized, "no-sub create")
+	})
+}
+
+// createRace makes every create lose its condition, then answers the read of
+// the client_ulid row with getErr (nil = the row isn't there).
+type createRace struct {
+	*memDynamo
+	getErr error
+}
+
+func (createRace) TransactWriteItems(context.Context, *dynamodb.TransactWriteItemsInput, ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
+	return nil, conditionFailed()
+}
+
+func (c createRace) GetItem(ctx context.Context, in *dynamodb.GetItemInput, o ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
+	if c.getErr != nil {
+		return nil, c.getErr
+	}
+	return c.memDynamo.GetItem(ctx, in, o...)
+}
+
+// A create that lost to a write that isn't its own retry is a 409 to retry; a
+// failed read while finding out is a 500, never a misleading 409.
+func TestCreateParty_LostRaceAndReadErrors(t *testing.T) {
+	for name, c := range map[string]struct {
+		db   createRace
+		code int
+	}{
+		"lost to another write": {createRace{memDynamo: newMem()}, http.StatusConflict},
+		"read fails":            {createRace{memDynamo: newMem(), getErr: errors.New("boom")}, http.StatusInternalServerError},
+	} {
+		r := partyRoutes(&handler{cfg: Config{Env: "test", Store: store.New(c.db, "t"), LetsRoll: letsroll.New("http://127.0.0.1:1")}})
+		want(t, do(t, r, http.MethodPost, "/api/party/parties", `{"name":"Crew","client_ulid":"C1"}`), c.code, name)
+	}
+}
