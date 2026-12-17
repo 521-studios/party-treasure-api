@@ -14,4 +14,4 @@ services:
       AWS_PROFILE: 521-Staging-Admin
       AWS_REGION: us-east-2
     ports:
-      - "8091:8091"
+      - "8092:8092"

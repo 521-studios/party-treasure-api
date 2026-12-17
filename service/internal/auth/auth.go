@@ -39,6 +39,10 @@ type Config struct {
 	// Audience, when non-empty, is the required `aud` claim (the SPA client_id,
 	// e.g. encounter-builder-web). Empty accepts any audience.
 	Audience string
+	// APIAudience is the -api audience of user-minted API tokens (PATs), e.g.
+	// party-treasure-staging-api. It is accepted beside Audience, and a token for
+	// it must carry pt.read (GET/HEAD) or pt.write (anything else). Empty = none. (8l2c.6)
+	APIAudience string
 	// JWKSURL overrides discovery (mainly for tests). Empty = discover from Issuer.
 	JWKSURL string
 	// HTTPClient is used for discovery + JWKS fetch. nil = http.DefaultClient.
@@ -55,6 +59,7 @@ type Config struct {
 type Verifier struct {
 	issuer     string
 	audience   string
+	apiAud     string
 	httpClient *http.Client
 	cache      *jwk.Cache
 	sem        chan struct{}
@@ -86,6 +91,7 @@ func NewVerifier(ctx context.Context, cfg Config) (*Verifier, error) {
 	v := &Verifier{
 		issuer:     cfg.Issuer,
 		audience:   cfg.Audience,
+		apiAud:     cfg.APIAudience,
 		httpClient: httpClient,
 		cache:      jwk.NewCache(context.WithoutCancel(ctx)),
 		sem:        make(chan struct{}, 1),
@@ -211,7 +217,8 @@ func discoverJWKS(ctx context.Context, client *http.Client, issuer string) (stri
 }
 
 // Verify parses and validates a raw bearer token, enforcing signature (against
-// the current JWKS), issuer, expiry, and — when configured — audience.
+// the current JWKS), issuer, expiry, and — when configured — audience: the SPA's
+// Audience or the APIAudience.
 func (v *Verifier) Verify(ctx context.Context, raw string) (jwt.Token, error) {
 	// Resolve the jwks url on first use if startup discovery was deferred (the
 	// provider was down at boot); a persistent failure surfaces here as a 401.
@@ -229,10 +236,55 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (jwt.Token, error) {
 		jwt.WithIssuer(v.issuer),
 		jwt.WithAcceptableSkew(30 * time.Second),
 	}
-	if v.audience != "" {
-		opts = append(opts, jwt.WithAudience(v.audience))
+	tok, err := jwt.ParseString(raw, opts...)
+	if err != nil {
+		return nil, err
 	}
-	return jwt.ParseString(raw, opts...)
+	if v.audience != "" && !hasAud(tok, v.audience) && !v.isAPIToken(tok) {
+		return nil, fmt.Errorf("auth: aud %v not accepted", tok.Audience())
+	}
+	return tok, nil
+}
+
+// User API token scopes (public-api.md): write covers everything and implies read.
+const (
+	ScopeRead  = "pt.read"
+	ScopeWrite = "pt.write"
+)
+
+func hasAud(tok jwt.Token, aud string) bool {
+	for _, a := range tok.Audience() {
+		if a == aud {
+			return true
+		}
+	}
+	return false
+}
+
+// isAPIToken reports whether tok is a user API token (aud is the -api audience).
+// Only those are scope-checked; SPA tokens keep the user's full rights.
+func (v *Verifier) isAPIToken(tok jwt.Token) bool {
+	return v.apiAud != "" && hasAud(tok, v.apiAud)
+}
+
+// hasScope reads the RFC 9068 space-delimited `scope` claim.
+func hasScope(tok jwt.Token, scope string) bool {
+	s, _ := tok.PrivateClaims()["scope"].(string)
+	for _, f := range strings.Fields(s) {
+		if f == scope {
+			return true
+		}
+	}
+	return false
+}
+
+// scopeFor is the scope an API token needs for method: read for GET/HEAD
+// (write also grants it), write for anything else.
+func scopeFor(method string) []string {
+	if method == http.MethodGet || method == http.MethodHead {
+		return []string{ScopeRead, ScopeWrite}
+	}
+	return []string{ScopeWrite}
 }
 
 // Middleware requires a valid bearer token on every wrapped request and stashes
@@ -250,6 +302,17 @@ func (v *Verifier) Middleware(next http.Handler) http.Handler {
 			slog.Warn("auth: token rejected", "err", err)
 			writeUnauthorized(w, "invalid token")
 			return
+		}
+		if v.isAPIToken(tok) {
+			need := scopeFor(r.Method)
+			ok := false
+			for _, sc := range need {
+				ok = ok || hasScope(tok, sc)
+			}
+			if !ok {
+				writeJSON(w, http.StatusForbidden, "token lacks scope "+need[0])
+				return
+			}
 		}
 		ctx := context.WithValue(r.Context(), subjectKey, tok.Subject())
 		ctx = context.WithValue(ctx, tokenKey, tok)
@@ -276,8 +339,12 @@ func bearerToken(r *http.Request) string {
 }
 
 func writeUnauthorized(w http.ResponseWriter, msg string) {
+	writeJSON(w, http.StatusUnauthorized, msg)
+}
+
+func writeJSON(w http.ResponseWriter, code int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusUnauthorized)
+	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 

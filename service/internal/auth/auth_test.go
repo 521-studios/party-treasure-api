@@ -497,3 +497,51 @@ func TestLiveProvider_JWKSLoads(t *testing.T) {
 		t.Fatalf("live provider %s: %v", issuer, err)
 	}
 }
+
+// TestMiddleware_APITokenScopes (8l2c.6): the -api audience is accepted beside the
+// SPA's; an API token needs pt.read for GET/HEAD and pt.write for anything else
+// (write implies read); SPA tokens are never scope-checked; other audiences 401.
+func TestMiddleware_APITokenScopes(t *testing.T) {
+	tp := newTestProvider(t)
+	defer tp.close()
+	const apiAud = "party-treasure-test-api"
+	v, err := NewVerifier(context.Background(), Config{Issuer: tp.issuer, Audience: tp.audience, APIAudience: apiAud})
+	if err != nil {
+		t.Fatalf("NewVerifier: %v", err)
+	}
+	ok := v.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	tok := func(aud, scope string) string {
+		return tp.mint(t, func(b *jwt.Builder) *jwt.Builder {
+			b = b.Audience([]string{aud})
+			if scope != "" {
+				b = b.Claim("scope", scope)
+			}
+			return b
+		})
+	}
+	for _, c := range []struct {
+		name, method, tok string
+		want              int
+	}{
+		{"spa token, no scope, write", http.MethodPost, tok(tp.audience, ""), 200},
+		{"api read, GET", http.MethodGet, tok(apiAud, ScopeRead), 200},
+		{"api read, HEAD", http.MethodHead, tok(apiAud, ScopeRead), 200},
+		{"api read, POST", http.MethodPost, tok(apiAud, ScopeRead), 403},
+		{"api read, PATCH", http.MethodPatch, tok(apiAud, ScopeRead), 403},
+		{"api write, POST", http.MethodPost, tok(apiAud, ScopeWrite), 200},
+		{"api write implies read", http.MethodGet, tok(apiAud, ScopeWrite), 200},
+		{"api both", http.MethodPatch, tok(apiAud, ScopeRead+" "+ScopeWrite), 200},
+		{"api no scope, GET", http.MethodGet, tok(apiAud, ""), 403},
+		{"api other app's scope", http.MethodGet, tok(apiAud, "eb.read eb.write"), 403},
+		{"api scope substring", http.MethodGet, tok(apiAud, "pt.readx"), 403},
+		{"other app's -api aud", http.MethodGet, tok("encounter-builder-test-api", "pt.read"), 401},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(c.method, "/", nil)
+		req.Header.Set("X-Access-Token", c.tok)
+		ok.ServeHTTP(rec, req)
+		if rec.Code != c.want {
+			t.Errorf("%s: status = %d, want %d (%s)", c.name, rec.Code, c.want, rec.Body.String())
+		}
+	}
+}

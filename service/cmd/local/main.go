@@ -1,5 +1,5 @@
 // Command local runs the shared chi router as a plain HTTP server for local
-// development (docker compose / go run), on :8091 by default.
+// development (docker compose / go run), on :8092 by default (auth-service local owns :8091).
 package main
 
 import (
@@ -22,7 +22,7 @@ func main() {
 	}
 
 	router := api.NewRouter(cfg)
-	port := envOrDefault("PORT", "8091")
+	port := envOrDefault("PORT", "8092")
 	log.Printf("party-treasure-api listening on :%s", port)
 	log.Fatal(http.ListenAndServe(":"+port, router))
 }
