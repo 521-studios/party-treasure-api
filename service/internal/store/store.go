@@ -112,18 +112,21 @@ func (s *Store) queryPrefix(ctx context.Context, gameID, prefix string) ([]map[s
 
 // queryPK is queryPrefix for any partition key.
 func (s *Store) queryPK(ctx context.Context, pk, prefix string) ([]map[string]types.AttributeValue, error) {
+	cond := "pk = :pk"
+	vals := map[string]types.AttributeValue{":pk": &types.AttributeValueMemberS{Value: pk}}
+	if prefix != "" { // DynamoDB rejects begins_with on an empty string
+		cond += " AND begins_with(sk, :sk)"
+		vals[":sk"] = &types.AttributeValueMemberS{Value: prefix}
+	}
 	var items []map[string]types.AttributeValue
 	var startKey map[string]types.AttributeValue
 	for {
 		out, err := s.db.Query(ctx, &dynamodb.QueryInput{
-			TableName:              aws.String(s.table),
-			ConsistentRead:         aws.Bool(true),
-			KeyConditionExpression: aws.String("pk = :pk AND begins_with(sk, :sk)"),
-			ExpressionAttributeValues: map[string]types.AttributeValue{
-				":pk": &types.AttributeValueMemberS{Value: pk},
-				":sk": &types.AttributeValueMemberS{Value: prefix},
-			},
-			ExclusiveStartKey: startKey,
+			TableName:                 aws.String(s.table),
+			ConsistentRead:            aws.Bool(true),
+			KeyConditionExpression:    aws.String(cond),
+			ExpressionAttributeValues: vals,
+			ExclusiveStartKey:         startKey,
 		})
 		if err != nil {
 			return nil, err
