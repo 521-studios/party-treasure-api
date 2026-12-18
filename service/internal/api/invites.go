@@ -161,6 +161,12 @@ func (h *handler) lookupInvite(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &in) {
 		return
 	}
+	// No sub would match every unowned character below, NPCs too (dvaq).
+	sub := auth.Subject(r.Context())
+	if sub == "" {
+		writeJSON(w, http.StatusUnauthorized, errBody("token has no subject"))
+		return
+	}
 	meta, ok := h.inviteParty(w, r, in.Token)
 	if !ok {
 		return
@@ -170,8 +176,7 @@ func (h *handler) lookupInvite(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, "could not read the roster", err)
 		return
 	}
-	sub := auth.Subject(r.Context())
-	out := inviteLookup{Party: partyView{ID: meta.ID, Name: meta.Name, AmGM: sub != "" && meta.GMSub == sub}, Characters: []characterView{}}
+	out := inviteLookup{Party: partyView{ID: meta.ID, Name: meta.Name, AmGM: meta.GMSub == sub}, Characters: []characterView{}}
 	for _, c := range cs {
 		if c.OwnerSub == sub || (c.OwnerSub == "" && !c.NPC) {
 			out.Characters = append(out.Characters, viewCharacter(c, sub))

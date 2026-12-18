@@ -782,7 +782,7 @@ components:
         name: { type: string }
         claimed: { type: boolean, description: A player plays this character. False for an NPC or an unclaimed placeholder. }
         mine: { type: boolean, description: You play this character. }
-        npc: { type: boolean, description: "The GM's character: an invite link never offers it." }
+        npc: { type: boolean, description: "The GM's character: never offered to anyone but its player." }
         linked_to: { type: string, description: "On an adopted party: the Let's Roll character this one became. Its holdings moved there; the row stays so history can name it." }
     InviteToken: { type: string, pattern: "^[A-Za-z0-9_-]{43}$", description: "An invite token. Secret: keep it out of URLs and logs." }
     Invite:
