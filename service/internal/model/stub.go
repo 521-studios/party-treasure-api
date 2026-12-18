@@ -17,6 +17,9 @@ type PartyMeta struct {
 	GMSub          string    `json:"gm_sub"`
 	LetsRollGameID string    `json:"lets_roll_game_id,omitempty"` // "" = a stub: PT holds the roster
 	CreatedAt      time.Time `json:"created_at"`
+	// DeletedAt hides the party (5c66): every read treats it as gone until the GM
+	// restores it, and the purge erases it PurgeAfter later.
+	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 	// Adoption (32oq.3): Relink maps each mapped stub owner to its lets-roll
 	// owner. Relinking stays true until every item has moved; until then the
 	// party refuses other writes, and re-POSTing adopt finishes the job.

@@ -55,8 +55,20 @@ func (s *Store) getPayload(ctx context.Context, k map[string]types.AttributeValu
 	return out.Item, nil
 }
 
-// GetMeta returns a party's META, or ErrNotFound for a legacy (lets-roll) party.
+// GetMeta returns a party's META, or ErrNotFound for a legacy (lets-roll) party
+// or a deleted (hidden) one: every read path comes through here, so a hidden
+// party is gone to all of them (5c66). Only delete, restore, the deleted list
+// and the purge use GetMetaIncludingDeleted.
 func (s *Store) GetMeta(ctx context.Context, partyID string) (model.PartyMeta, error) {
+	m, err := s.GetMetaIncludingDeleted(ctx, partyID)
+	if err == nil && m.DeletedAt != nil {
+		return model.PartyMeta{}, ErrNotFound
+	}
+	return m, err
+}
+
+// GetMetaIncludingDeleted is GetMeta that also returns a hidden party.
+func (s *Store) GetMetaIncludingDeleted(ctx context.Context, partyID string) (model.PartyMeta, error) {
 	it, err := s.getPayload(ctx, key(partyID, metaSK))
 	if err != nil {
 		return model.PartyMeta{}, err
@@ -116,7 +128,11 @@ func (s *Store) PriorCreate(ctx context.Context, sub, clientULID string) (model.
 	if err != nil {
 		return model.PartyMeta{}, err
 	}
-	return s.GetMeta(ctx, prior.PartyID)
+	m, err := s.GetMetaIncludingDeleted(ctx, prior.PartyID)
+	if err == nil && m.DeletedAt != nil {
+		return model.PartyMeta{}, ErrDeleted
+	}
+	return m, err
 }
 
 // ListUserParties returns the stub parties sub is GM or a player of.
