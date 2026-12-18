@@ -170,7 +170,9 @@ paths:
     post:
       tags: [parties]
       summary: Restore a deleted party (GM, within 30 days)
-      description: Anyone but its GM, and any party that isn't deleted or was deleted 30 days ago or more, gets 404.
+      description: |
+        Anyone but its GM, and any party that isn't deleted or was deleted 30 days ago or more, gets 404.
+        A GM who already runs as many unlinked parties as one person may gets 429.
       x-scopes: [pt.write]
       responses:
         "200": { $ref: "#/components/responses/Party" }
@@ -178,6 +180,9 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
+        "429":
+          description: You already run as many unlinked parties as one person may.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
 
   /api/party/parties/{gameID}/characters:
     parameters: [{ $ref: "#/components/parameters/gameID" }]

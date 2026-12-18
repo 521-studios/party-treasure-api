@@ -10,6 +10,8 @@ import (
 	"github.com/521studios/party-treasure-api/internal/letsroll"
 	"github.com/521studios/party-treasure-api/internal/model"
 	"github.com/521studios/party-treasure-api/internal/store"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
 // partyRoutesUnder lists every /parties/{id} route, so a deleted party can be
@@ -180,5 +182,67 @@ func TestCreateParty_CapSkipsDeletedParties(t *testing.T) {
 		want(t, do(t, r, http.MethodDelete, "/api/party/parties/"+first, ""), http.StatusNoContent, "delete")
 		want(t, do(t, r, http.MethodPost, "/api/party/parties", create("C2")), http.StatusCreated, "after deleting one")
 		want(t, do(t, r, http.MethodPost, "/api/party/parties", create("C1")), http.StatusGone, "replay of the deleted one at the cap")
+	})
+}
+
+// txFails is memDynamo whose transactions all lose a race.
+type txFails struct{ *memDynamo }
+
+func (txFails) TransactWriteItems(context.Context, *dynamodb.TransactWriteItemsInput, ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
+	return nil, conditionFailed()
+}
+
+func TestDeleteParty_RacesCapAndStoreErrors(t *testing.T) {
+	mem := newMem()
+	st := store.New(mem, "t")
+	ctx := context.Background()
+	for _, id := range []string{"S1", "S2"} {
+		if _, _, err := st.CreateParty(ctx, model.PartyMeta{ID: id, Name: id, GMSub: "gm-sub"}, "C-"+id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	if _, err := st.SetDeleted(ctx, "S2", &now, func(model.PartyMeta) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	route := func(db store.DynamoAPI, cap int) http.Handler {
+		return partyRoutes(&handler{cfg: Config{Env: "test", Store: store.New(db, "t"), LetsRoll: letsroll.New("http://127.0.0.1:1"), PartyCap: cap, ServiceReleaseRoleARN: cfgRole}})
+	}
+	asUser(t, "gm-sub", nil, func(t *testing.T) {
+		// Lost races are a 409 to retry.
+		want(t, do(t, route(txFails{mem}, 0), http.MethodDelete, "/api/party/parties/S1", ""), http.StatusConflict, "delete loses a race")
+		want(t, do(t, route(txFails{mem}, 0), http.MethodPost, "/api/party/parties/S2/restore", ""), http.StatusConflict, "restore loses a race")
+		// At the cap, restoring would get round it: delete one, create one, restore.
+		rec := do(t, route(mem, 1), http.MethodPost, "/api/party/parties/S2/restore", "")
+		want(t, rec, http.StatusTooManyRequests, "restore at the cap")
+		if !strings.Contains(rec.Body.String(), "delete one or link one") {
+			t.Fatalf("429 body = %s", rec.Body)
+		}
+		// Store errors fail closed.
+		want(t, do(t, route(errDynamo{}, 0), http.MethodDelete, "/api/party/parties/S1", ""), http.StatusInternalServerError, "delete, store down")
+		want(t, do(t, route(queryFails{mem}, 0), http.MethodPost, "/api/party/parties/S2/restore", ""), http.StatusInternalServerError, "restore, count fails")
+		want(t, do(t, route(queryFails{mem}, 0), http.MethodGet, "/api/party/parties?deleted=true", ""), http.StatusInternalServerError, "deleted list fails")
+	})
+	if rec := doWithIAM(t, route(errDynamo{}, 0), http.MethodPost, "/api/party/parties/S2/releases", okCaller, `{"client_ulid":"S","coins":{"gp":1}}`); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("service release, store down = %d, want 500", rec.Code)
+	}
+	// A relinking party can't be deleted (followAdoption answers before the handler).
+	if _, err := st.UpdateMeta(ctx, "S1", func(m model.PartyMeta) model.PartyMeta { m.Relinking = true; return m }); err != nil {
+		t.Fatal(err)
+	}
+	asUser(t, "gm-sub", nil, func(t *testing.T) {
+		want(t, do(t, route(mem, 0), http.MethodDelete, "/api/party/parties/S1", ""), http.StatusConflict, "delete while relinking")
+	})
+	// A USER# row whose party is gone is skipped, not an error.
+	if _, err := mem.PutItem(ctx, &dynamodb.PutItemInput{Item: map[string]types.AttributeValue{
+		"pk": &types.AttributeValueMemberS{Value: "USER#gm-sub"}, "sk": &types.AttributeValueMemberS{Value: "PARTY#GONE"},
+		"payload": &types.AttributeValueMemberS{Value: `{}`},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	asUser(t, "gm-sub", nil, func(t *testing.T) {
+		if l := decodeAs[[]partyView](t, do(t, route(mem, 0), http.MethodGet, "/api/party/parties?deleted=true", "")); len(l) != 1 || l[0].ID != "S2" {
+			t.Fatalf("deleted list = %+v", l)
+		}
 	})
 }

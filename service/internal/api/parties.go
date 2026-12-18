@@ -106,19 +106,12 @@ func (h *handler) createParty(w http.ResponseWriter, r *http.Request) {
 // ponytail: count-then-create isn't atomic, so racing creates can pass the cap by
 // a few; a counter row in CreateParty's transaction if that ever matters.
 func (h *handler) atPartyCap(w http.ResponseWriter, r *http.Request, sub, clientULID string) (full, ok bool) {
-	limit := h.cfg.partyCap()
-	ps, err := h.cfg.Store.ListUserParties(r.Context(), sub)
+	n, err := h.runningStubs(r, sub)
 	if err != nil {
 		internalError(w, r, "could not count your parties", err)
 		return false, false
 	}
-	n := 0
-	for _, p := range ps {
-		if p.GMSub == sub && p.LetsRollGameID == "" {
-			n++
-		}
-	}
-	if n < limit {
+	if n < h.cfg.partyCap() {
 		return false, true
 	}
 	p, err := h.cfg.Store.PriorCreate(r.Context(), sub, clientULID)
@@ -128,12 +121,31 @@ func (h *handler) atPartyCap(w http.ResponseWriter, r *http.Request, sub, client
 	case errors.Is(err, store.ErrDeleted):
 		writeDeletedCreate(w)
 	case errors.Is(err, store.ErrNotFound):
-		writeJSON(w, http.StatusTooManyRequests, errBody(fmt.Sprintf("you already run %d parties, the most one person can; delete one or link one to a Let's Roll game to make room", n)))
+		writeAtCap(w, n)
 	default:
 		internalError(w, r, "could not read your earlier create", err)
 		return false, false
 	}
 	return true, true
+}
+
+// runningStubs counts the unlinked parties sub GMs; deleted ones don't count.
+func (h *handler) runningStubs(r *http.Request, sub string) (int, error) {
+	ps, err := h.cfg.Store.ListUserParties(r.Context(), sub)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, p := range ps {
+		if p.GMSub == sub && p.LetsRollGameID == "" {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func writeAtCap(w http.ResponseWriter, n int) {
+	writeJSON(w, http.StatusTooManyRequests, errBody(fmt.Sprintf("you already run %d parties, the most one person can; delete one or link one to a Let's Roll game to make room", n)))
 }
 
 // listParties returns the stub parties the caller is GM or a player of. Parties
@@ -338,6 +350,7 @@ var (
 	errAlreadyGone  = errors.New("already deleted")
 	errLinkedParty  = errors.New("linked")
 	errNotRestoring = errors.New("not restorable")
+	errAtCap        = errors.New("at the party cap")
 )
 
 // deleteParty hides an unlinked stub (5c66): it leaves every list and the cap
@@ -377,17 +390,29 @@ func (h *handler) deleteParty(w http.ResponseWriter, r *http.Request) {
 }
 
 // restoreParty undoes deleteParty within store.PurgeAfter. Anyone but the GM,
-// and any party that isn't deleted or is past it, gets 404.
+// and any party that isn't deleted or is past it, gets 404. A GM at the party
+// cap gets 429, or delete-create-restore would get round it.
 func (h *handler) restoreParty(w http.ResponseWriter, r *http.Request) {
 	sub := auth.Subject(r.Context())
 	now := time.Now()
+	// ponytail: count-then-restore isn't atomic, like atPartyCap's count-then-create.
+	n, err := h.runningStubs(r, sub)
+	if err != nil {
+		internalError(w, r, "could not count your parties", err)
+		return
+	}
 	m, err := h.cfg.Store.SetDeleted(r.Context(), chi.URLParam(r, "gameID"), nil, func(m model.PartyMeta) error {
 		if sub == "" || m.GMSub != sub || m.DeletedAt == nil || !now.Before(m.DeletedAt.Add(store.PurgeAfter)) {
 			return errNotRestoring
 		}
+		if n >= h.cfg.partyCap() {
+			return errAtCap
+		}
 		return nil
 	})
 	switch {
+	case errors.Is(err, errAtCap):
+		writeAtCap(w, n)
 	case err == nil:
 		writeJSON(w, http.StatusOK, partyView{ID: m.ID, Name: m.Name, AmGM: true})
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, errNotRestoring):
