@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+
+	"github.com/521studios/party-treasure-api/internal/letsroll"
 	"github.com/521studios/party-treasure-api/internal/model"
 	"github.com/521studios/party-treasure-api/internal/store"
 )
@@ -302,5 +305,28 @@ func TestInvite_LookupRefusesTokenWithNoSubject(t *testing.T) {
 	_, tok := stubWithInvite(t, r)
 	asUser(t, "", nil, func(t *testing.T) {
 		want(t, do(t, r, http.MethodPost, "/api/party/invites/lookup", `{"token":"`+tok+`"}`), http.StatusUnauthorized, "no-sub lookup")
+	})
+}
+
+// charPutRace makes every write of a CHAR# row lose its condition, as if another
+// rename landed between UpdateCharacter's read and its put.
+type charPutRace struct{ *memDynamo }
+
+func (c charPutRace) PutItem(ctx context.Context, in *dynamodb.PutItemInput, o ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
+	if strings.HasPrefix(av(in.Item["sk"]), "CHAR#") {
+		return nil, conditionFailed()
+	}
+	return c.memDynamo.PutItem(ctx, in, o...)
+}
+
+// renameCharacter maps a missing character to 404 and a lost race to 409. (ushe)
+func TestCharacter_RenameMissingIs404RaceIs409(t *testing.T) {
+	mem := newMem()
+	id, _ := stubWithInvite(t, stubRouter(t, mem))
+	P := "/api/party/parties/" + id + "/characters/"
+	racing := partyRoutes(&handler{cfg: Config{Env: "test", Store: store.New(charPutRace{mem}, "t"), LetsRoll: letsroll.New("http://127.0.0.1:1")}})
+	asUser(t, "gm-sub", nil, func(t *testing.T) {
+		want(t, do(t, stubRouter(t, mem), http.MethodPatch, P+"NOPE", `{"name":"Ghost"}`), http.StatusNotFound, "rename a missing character")
+		want(t, do(t, racing, http.MethodPatch, P+"P", `{"name":"Pippa"}`), http.StatusConflict, "rename that lost a race")
 	})
 }
