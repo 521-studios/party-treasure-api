@@ -8,7 +8,7 @@ held items + coin ledger in DynamoDB. Sibling of `encounter-builder-api`.
 ```
 party-treasure-api/
 ├── service/                  # Go module (root at service/)
-│   ├── cmd/lambda/           # Lambda entrypoint (chi via API-GW-v2 proxy)
+│   ├── cmd/lambda/           # Lambda entrypoint (chi via API-GW-v2 proxy; PURGE_JOB=1: the purge)
 │   ├── cmd/local/            # local net/http server (:8092)
 │   └── internal/
 │       ├── api/              # NewRouter + handlers (routes under /api/party)
@@ -63,7 +63,12 @@ A deleted stub (5c66) has META `deleted_at` and a `PURGE` / `<deleted_at>#<id>` 
 else changes, so `restore` clears both. `store.GetMeta` answers ErrNotFound for it, which hides
 it from every read path, list and the cap count; only delete/restore/`?deleted=true`/purge use
 `GetMetaIncludingDeleted`. Service releases skip resolveParty, so `isDeletedParty` guards them.
-After `store.PurgeAfter` (30 days) it can't be restored and the purge job erases it.
+After `store.PurgeAfter` (30 days) it can't be restored, and the purge erases it: the same
+binary run with `PURGE_JOB=1` as its own Lambda (`<name>-purge`, which EB can't invoke), daily
+from an EventBridge Scheduler schedule in `terraform/`. `store.PurgeParty` deletes the pointers
+(USER#, CREATE#, INVITE#) first, then the partition, META last, then the marker, so a run that
+stops part-way is finished by the next; it never erases a party that isn't deleted and due. One
+log line per party: id and row counts, no subs.
 Party ids are opaque (521-architect modules-and-parties.md): a legacy party's is its
 lets-roll game id (no `META`; lets-roll answers membership and roster); a stub's is a
 server-minted ULID (never client-chosen: it could equal a game id and take over that
