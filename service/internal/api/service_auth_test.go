@@ -4,10 +4,12 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/521studios/party-treasure-api/internal/auth"
 	"github.com/521studios/party-treasure-api/internal/letsroll"
+	"github.com/521studios/party-treasure-api/internal/model"
 	"github.com/521studios/party-treasure-api/internal/store"
 	"github.com/aws/aws-lambda-go/events"
 	core "github.com/awslabs/aws-lambda-go-api-proxy/core"
@@ -197,5 +199,62 @@ func TestCallerUserARN_AbsentContext(t *testing.T) {
 	ctx := auth.WithRawToken(context.Background(), "bearer")
 	if got := callerUserARN(ctx); got != "" {
 		t.Fatalf("callerUserARN(bearer ctx) = %q, want empty", got)
+	}
+}
+
+// EB's GM check (oxgu, option A), through the real router with no bearer: only the
+// release role may ask; a stub answers am_gm for ?sub=, a linked party points at
+// its Let's Roll game, and an id PT doesn't hold is a 404.
+func TestServiceGM(t *testing.T) {
+	v, err := auth.NewVerifier(context.Background(), auth.Config{Issuer: "https://issuer.test", JWKSURL: "http://127.0.0.1:1/jwks"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := store.New(newMem(), "t")
+	ctx := context.Background()
+	for _, id := range []string{"STUB1", "LINKED1"} {
+		if _, _, err := st.CreateParty(ctx, model.PartyMeta{ID: id, Name: id, GMSub: "gm-sub"}, "C-"+id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.UpdateMeta(ctx, "LINKED1", func(m model.PartyMeta) model.PartyMeta { m.LetsRollGameID = "77"; return m }); err != nil {
+		t.Fatal(err)
+	}
+	r := NewRouter(Config{Auth: v, Env: "test", Store: st, LetsRoll: letsroll.New("http://127.0.0.1:1"), ServiceReleaseRoleARN: cfgRole})
+	ask := func(id, query, caller string) *httptest.ResponseRecorder {
+		path := "/api/party/parties/" + id + "/gm"
+		evt := events.APIGatewayV2HTTPRequest{
+			RawPath: path, RawQueryString: query,
+			RequestContext: events.APIGatewayV2HTTPRequestContext{
+				HTTP:       events.APIGatewayV2HTTPRequestContextHTTPDescription{Method: http.MethodGet, Path: path},
+				Authorizer: &events.APIGatewayV2HTTPRequestContextAuthorizerDescription{IAM: &events.APIGatewayV2HTTPRequestContextAuthorizerIAMDescription{UserARN: caller}},
+			},
+		}
+		req, err := (&core.RequestAccessorV2{}).EventToRequestWithContext(ctx, evt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+	for _, c := range []struct {
+		name, id, query, caller string
+		code                    int
+		body                    string
+	}{
+		{"the GM", "STUB1", "sub=gm-sub", okCaller, 200, `{"am_gm":true}`},
+		{"not the GM", "STUB1", "sub=someone", okCaller, 200, `{"am_gm":false}`},
+		{"linked: ask Let's Roll", "LINKED1", "sub=gm-sub", okCaller, 200, `{"lets_roll_game_id":"77"}`},
+		{"a Let's Roll game id PT holds nothing for", "77", "sub=gm-sub", okCaller, 404, ""},
+		{"no such party", "NOPE", "sub=gm-sub", okCaller, 404, ""},
+		{"no sub", "STUB1", "", okCaller, 400, ""},
+		{"another IAM role", "STUB1", "sub=gm-sub", "arn:aws:sts::123456789012:assumed-role/some-other-service/s", 403, ""},
+		{"no IAM identity", "STUB1", "sub=gm-sub", "", 403, ""},
+	} {
+		rec := ask(c.id, c.query, c.caller)
+		if rec.Code != c.code || (c.body != "" && strings.TrimSpace(rec.Body.String()) != c.body) {
+			t.Errorf("%s: %d %s, want %d %s", c.name, rec.Code, rec.Body, c.code, c.body)
+		}
 	}
 }

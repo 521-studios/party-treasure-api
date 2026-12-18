@@ -32,6 +32,11 @@ Trades add per-character authZ: a player acts only for characters lets-roll's
 `/games/:id/members` lists for their `sub` (the GM for anyone). `controls` in
 `internal/api/trades.go` is the one place that knows where membership comes from.
 
+`GET /api/party/parties/{id}/gm?sub=` is server-to-server (SigV4 from EB's release role only,
+not in openapi): EB links a run to a party only for its GM, then releases into it as a trusted
+service, so this check is what keeps loot out of other GMs' parties. A stub answers `{am_gm}`, a
+linked party `{lets_roll_game_id}` (ask lets-roll), and an id PT holds nothing for is a 404.
+
 User API tokens (PATs from auth-service, 8l2c): `aud` `party-treasure-<ENV>-api` is
 accepted beside `OIDC_AUDIENCE`, and only those tokens are scope-checked: `pt.read` for
 GET/HEAD, `pt.write` for the rest (403 otherwise). Their forwarded GM checks need

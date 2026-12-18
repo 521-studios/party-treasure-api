@@ -15,7 +15,7 @@ import (
 // internal reports routes that are served but never public API, so never in the
 // spec (public-api.md §1). PT has none today: POST /releases is public (the GM
 // adding treasure); its encounter-builder SigV4 caller is just undocumented.
-func internal(op string) bool { return false }
+func internal(op string) bool { return op == "GET /api/party/parties/{gameID}/gm" } // EB's SigV4 GM check
 
 // specOperations reads "METHOD /path" from openapi.yaml's paths section. A line
 // scan, not a YAML parser: paths sit at two spaces, methods at four.
