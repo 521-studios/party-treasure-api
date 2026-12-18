@@ -295,3 +295,12 @@ func TestCharacter_NPCFlagOnRetryAndPatch(t *testing.T) {
 		want(t, do(t, r, http.MethodPost, "/api/party/invites/claim", `{"token":"`+tok+`","character_id":"P"}`), http.StatusOK, "retry claim of own NPC-marked P")
 	})
 }
+
+// A token with no sub would match every unowned character, NPCs included. (dvaq)
+func TestInvite_LookupRefusesTokenWithNoSubject(t *testing.T) {
+	r := stubRouter(t, newMem())
+	_, tok := stubWithInvite(t, r)
+	asUser(t, "", nil, func(t *testing.T) {
+		want(t, do(t, r, http.MethodPost, "/api/party/invites/lookup", `{"token":"`+tok+`"}`), http.StatusUnauthorized, "no-sub lookup")
+	})
+}
