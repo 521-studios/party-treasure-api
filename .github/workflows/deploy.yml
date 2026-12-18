@@ -111,8 +111,9 @@ jobs:
       cancel-in-progress: false
     env:
       TF_STATE_BUCKET: 521studios-infra-tfstate-242258465702
-      OIDC_ISSUER: https://lets-roll.521studios.com
+      OIDC_ISSUER: https://auth.521studios.com
       LETS_ROLL_URL: https://lets-roll.521studios.com
+      OIDC_AUDIENCE: party-treasure-web-production
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v5
@@ -144,7 +145,7 @@ jobs:
         run: |
           set -o pipefail
           tofu plan -input=false -no-color -out=tfplan \
-            -var="env=production" -var="oidc_issuer=${OIDC_ISSUER}" -var="lets_roll_url=${LETS_ROLL_URL}"
+            -var="env=production" -var="oidc_issuer=${OIDC_ISSUER}" -var="lets_roll_url=${LETS_ROLL_URL}" -var="oidc_audience=${OIDC_AUDIENCE}"
       - name: Guard against unreviewed destroys
         working-directory: terraform
         run: |
