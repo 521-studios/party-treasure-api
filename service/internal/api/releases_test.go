@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -56,7 +57,10 @@ func (m *memDynamo) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(
 	pk := av(in.ExpressionAttributeValues[":pk"])
 	prefix := "" // a pk-only query (HasPartyData) has no :sk
 	if v, ok := in.ExpressionAttributeValues[":sk"]; ok {
-		prefix = av(v)
+		// Like DynamoDB: an empty string in a key condition is a ValidationException.
+		if prefix = av(v); prefix == "" {
+			return nil, errors.New("ValidationException: empty string value for key attribute sk")
+		}
 	}
 	var out []map[string]types.AttributeValue
 	for _, it := range m.items {
