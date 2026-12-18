@@ -16,6 +16,10 @@ import (
 )
 
 func main() {
+	if os.Getenv("PURGE_JOB") == "1" {
+		purgeMain(lambda.Start)
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 

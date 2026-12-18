@@ -181,3 +181,110 @@ resource "aws_lambda_permission" "encounter_invoke" {
   function_name = aws_lambda_function.api.function_name
   principal     = local.encounter_role_arn
 }
+
+# ─── Purge of deleted parties (5c66) ─────────────────────────────────────────
+# A deleted stub can be restored for 30 days; this daily job then erases it.
+# Same zip as the API, run with PURGE_JOB=1 as its own function: the API function
+# is invokable by encounter-builder's role, this one only by the schedule.
+resource "aws_cloudwatch_log_group" "purge" {
+  name              = "/aws/lambda/${local.name}-purge"
+  retention_in_days = 14
+  tags              = local.tags
+}
+
+# Its own role: only what the purge does (read the queue and partitions, delete rows), and logs.
+resource "aws_iam_role" "purge" {
+  name               = "${local.name}-purge"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+  tags               = local.tags
+}
+
+resource "aws_iam_role_policy_attachment" "purge_basic" {
+  role       = aws_iam_role.purge.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "purge_dynamo" {
+  statement {
+    actions   = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:DeleteItem"]
+    resources = [aws_dynamodb_table.party.arn]
+  }
+}
+
+resource "aws_iam_role_policy" "purge_dynamo" {
+  name   = "${local.name}-purge-dynamo"
+  role   = aws_iam_role.purge.id
+  policy = data.aws_iam_policy_document.purge_dynamo.json
+}
+
+resource "aws_lambda_function" "purge" {
+  function_name    = "${local.name}-purge"
+  role             = aws_iam_role.purge.arn
+  filename         = var.lambda_zip_path
+  source_code_hash = filebase64sha256(var.lambda_zip_path)
+  handler          = "bootstrap"
+  runtime          = "provided.al2023"
+  architectures    = ["arm64"]
+  memory_size      = 256
+  timeout          = 300
+
+  environment {
+    variables = {
+      PURGE_JOB   = "1"
+      ENV         = var.env
+      PARTY_TABLE = aws_dynamodb_table.party.name
+    }
+  }
+
+  depends_on = [aws_cloudwatch_log_group.purge]
+  tags       = local.tags
+}
+
+data "aws_iam_policy_document" "scheduler_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["scheduler.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+  }
+}
+
+resource "aws_iam_role" "purge_schedule" {
+  name               = "${local.name}-purge-schedule"
+  assume_role_policy = data.aws_iam_policy_document.scheduler_assume.json
+  tags               = local.tags
+}
+
+data "aws_iam_policy_document" "purge_invoke" {
+  statement {
+    actions   = ["lambda:InvokeFunction"]
+    resources = [aws_lambda_function.purge.arn]
+  }
+}
+
+resource "aws_iam_role_policy" "purge_invoke" {
+  name   = "${local.name}-purge-invoke"
+  role   = aws_iam_role.purge_schedule.id
+  policy = data.aws_iam_policy_document.purge_invoke.json
+}
+
+resource "aws_scheduler_schedule" "purge" {
+  name                = "${local.name}-purge"
+  schedule_expression = "rate(1 day)"
+  flexible_time_window {
+    mode = "OFF"
+  }
+  target {
+    arn      = aws_lambda_function.purge.arn
+    role_arn = aws_iam_role.purge_schedule.arn
+    retry_policy {
+      maximum_retry_attempts = 2
+    }
+  }
+}
