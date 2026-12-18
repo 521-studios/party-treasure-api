@@ -100,7 +100,9 @@ gh workflow run deploy.yml -R 521-studios/party-treasure-api --ref main -f envir
 The destroy guard refuses any delete or replace; **if it refuses, stop and read the
 plan** (the table is a resource). Expected: Lambda code and env change, plus four new
 `aws_lambda_permission`s (EB's role may invoke the URL and the function; that's
-releases and `/gm`). No deletes.
+releases and `/gm`), plus the daily purge (5c66, PR #50): the
+`party-treasure-api-production-purge` Lambda, its log group, two IAM roles with their
+policies, and the EventBridge Scheduler schedule. No deletes.
 
 **Checks**
 ```bash
