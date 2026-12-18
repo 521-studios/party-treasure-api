@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/521studios/party-treasure-api/internal/letsroll"
@@ -283,5 +284,64 @@ func TestCreateParty_LostRaceAndReadErrors(t *testing.T) {
 	} {
 		r := partyRoutes(&handler{cfg: Config{Env: "test", Store: store.New(c.db, "t"), LetsRoll: letsroll.New("http://127.0.0.1:1")}})
 		want(t, do(t, r, http.MethodPost, "/api/party/parties", `{"name":"Crew","client_ulid":"C1"}`), c.code, name)
+	}
+}
+
+// Past PartyCap unlinked parties a new create is a 429, a retry of one that went
+// through still answers 200, and another's party or a linked one doesn't count. (ivnf)
+func TestCreateParty_CapPerUser(t *testing.T) {
+	mem := newMem()
+	st := store.New(mem, "t")
+	r := partyRoutes(&handler{cfg: Config{Env: "test", Store: st, LetsRoll: letsroll.New("http://127.0.0.1:1"), PartyCap: 2}})
+	create := func(ulid string) *httptest.ResponseRecorder {
+		return do(t, r, http.MethodPost, "/api/party/parties", `{"name":"Crew","client_ulid":"`+ulid+`"}`)
+	}
+	var first string
+	// A party gm-sub only plays in doesn't count against them.
+	var other, tok string
+	asUser(t, "other", nil, func(t *testing.T) {
+		other = decodeAs[partyView](t, create("O1")).ID
+		want(t, do(t, r, http.MethodPost, "/api/party/parties/"+other+"/characters", `{"name":"Pip","client_ulid":"P"}`), http.StatusCreated, "add P")
+		tok = decodeAs[inviteView](t, do(t, r, http.MethodPut, "/api/party/parties/"+other+"/invite", `{}`)).Token
+	})
+	asUser(t, "gm-sub", nil, func(t *testing.T) {
+		want(t, do(t, r, http.MethodPost, "/api/party/invites/claim", `{"token":"`+tok+`","character_id":"P"}`), http.StatusOK, "play in another's party")
+		if l := decodeAs[[]partyView](t, do(t, r, http.MethodGet, "/api/party/parties", "")); len(l) != 1 || l[0].ID != other {
+			t.Fatalf("gm-sub's parties = %+v", l)
+		}
+	})
+	asUser(t, "gm-sub", nil, func(t *testing.T) {
+		rec := create("C1")
+		want(t, rec, http.StatusCreated, "first")
+		first = decodeAs[partyView](t, rec).ID
+		want(t, create("C2"), http.StatusCreated, "second")
+		rec = create("C3")
+		want(t, rec, http.StatusTooManyRequests, "third, over the cap")
+		if !strings.Contains(rec.Body.String(), "you already run 2 parties") {
+			t.Fatalf("429 body = %s", rec.Body)
+		}
+		want(t, create("C2"), http.StatusOK, "retry of the second at the cap")
+	})
+	if _, err := st.UpdateMeta(context.Background(), first, func(m model.PartyMeta) model.PartyMeta { m.LetsRollGameID = "77"; return m }); err != nil {
+		t.Fatal(err)
+	}
+	asUser(t, "gm-sub", nil, func(t *testing.T) {
+		want(t, create("C4"), http.StatusCreated, "after linking one")
+	})
+}
+
+func TestPartyCapConfig(t *testing.T) {
+	if (Config{}).partyCap() != DefaultPartyCap || (Config{PartyCap: 7}).partyCap() != 7 {
+		t.Fatal("partyCap: unset must be the default, a set cap itself")
+	}
+	for v, wantN := range map[string]int{"": 0, "1": 1, "200": 200} {
+		if n, err := parsePartyCap(v); err != nil || n != wantN {
+			t.Errorf("parsePartyCap(%q) = %d, %v", v, n, err)
+		}
+	}
+	for _, v := range []string{"0", "-3", "fifty", "5x"} {
+		if _, err := parsePartyCap(v); err == nil {
+			t.Errorf("parsePartyCap(%q) accepted", v)
+		}
 	}
 }

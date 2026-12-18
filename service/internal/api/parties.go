@@ -6,6 +6,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -72,6 +73,9 @@ func (h *handler) createParty(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, errBody("token has no subject"))
 		return
 	}
+	if full, ok := h.atPartyCap(w, r, sub, in.ClientULID); !ok || full {
+		return
+	}
 	p := model.PartyMeta{ID: ulid.New(), Name: in.Name, GMSub: sub, CreatedAt: time.Now().UTC()}
 	p, created, err := h.cfg.Store.CreateParty(r.Context(), p, in.ClientULID)
 	if errors.Is(err, store.ErrConflict) {
@@ -87,6 +91,40 @@ func (h *handler) createParty(w http.ResponseWriter, r *http.Request) {
 		code = http.StatusCreated
 	}
 	writeJSON(w, code, partyView{ID: p.ID, Name: p.Name, AmGM: p.GMSub == sub})
+}
+
+// atPartyCap answers the create itself when sub already runs PartyCap unlinked
+// stubs: a retry of a create that went through replays it (200), anything else
+// is a 429. ok=false means it wrote an error. (ivnf)
+// ponytail: count-then-create isn't atomic, so racing creates can pass the cap by
+// a few; a counter row in CreateParty's transaction if that ever matters.
+func (h *handler) atPartyCap(w http.ResponseWriter, r *http.Request, sub, clientULID string) (full, ok bool) {
+	limit := h.cfg.partyCap()
+	ps, err := h.cfg.Store.ListUserParties(r.Context(), sub)
+	if err != nil {
+		internalError(w, r, "could not count your parties", err)
+		return false, false
+	}
+	n := 0
+	for _, p := range ps {
+		if p.GMSub == sub && p.LetsRollGameID == "" {
+			n++
+		}
+	}
+	if n < limit {
+		return false, true
+	}
+	p, err := h.cfg.Store.PriorCreate(r.Context(), sub, clientULID)
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, partyView{ID: p.ID, Name: p.Name, AmGM: p.GMSub == sub})
+	case errors.Is(err, store.ErrNotFound):
+		writeJSON(w, http.StatusTooManyRequests, errBody(fmt.Sprintf("you already run %d parties, the most one person can; link one to a Let's Roll game to make room", n)))
+	default:
+		internalError(w, r, "could not read your earlier create", err)
+		return false, false
+	}
+	return true, true
 }
 
 // listParties returns the stub parties the caller is GM or a player of. Parties

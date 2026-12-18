@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/521studios/party-treasure-api/internal/auth"
@@ -33,6 +34,11 @@ func BuildConfig(ctx context.Context, envDefault string) (Config, error) {
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx)
 	if err != nil {
 		return Config{}, fmt.Errorf("aws config: %w", err)
+	}
+
+	partyCap, err := parsePartyCap(os.Getenv("PARTY_CAP"))
+	if err != nil {
+		return Config{}, err
 	}
 
 	env := os.Getenv("ENV")
@@ -76,6 +82,7 @@ func BuildConfig(ctx context.Context, envDefault string) (Config, error) {
 		Store:                 store.New(dynamodb.NewFromConfig(awsCfg), table),
 		LetsRoll:              lr,
 		ServiceReleaseRoleARN: os.Getenv("RELEASE_SERVICE_ROLE_ARN"), // empty = service-release path disabled
+		PartyCap:              partyCap,
 	}, nil
 }
 
@@ -100,4 +107,16 @@ func clientTokens(ctx context.Context, sm secretGetter, issuer, env string) (*sv
 		return nil, fmt.Errorf("%s is not {client_id, client_secret}", name)
 	}
 	return svctoken.New(issuer, c.ClientID, c.ClientSecret, "lr:create-game"), nil
+}
+
+// parsePartyCap reads PARTY_CAP: unset is 0 (DefaultPartyCap), else a positive integer.
+func parsePartyCap(v string) (int, error) {
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("PARTY_CAP must be a positive integer, got %q", v)
+	}
+	return n, nil
 }
