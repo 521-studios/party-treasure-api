@@ -12,6 +12,8 @@ import (
 	"github.com/521studios/party-treasure-api/internal/model"
 	"github.com/521studios/party-treasure-api/internal/store"
 	"github.com/aws/aws-lambda-go/events"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	core "github.com/awslabs/aws-lambda-go-api-proxy/core"
 )
 
@@ -210,7 +212,8 @@ func TestServiceGM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st := store.New(newMem(), "t")
+	mem := newMem()
+	st := store.New(mem, "t")
 	ctx := context.Background()
 	for _, id := range []string{"STUB1", "LINKED1"} {
 		if _, _, err := st.CreateParty(ctx, model.PartyMeta{ID: id, Name: id, GMSub: "gm-sub"}, "C-"+id); err != nil {
@@ -220,7 +223,15 @@ func TestServiceGM(t *testing.T) {
 	if _, err := st.UpdateMeta(ctx, "LINKED1", func(m model.PartyMeta) model.PartyMeta { m.LetsRollGameID = "77"; return m }); err != nil {
 		t.Fatal(err)
 	}
-	r := NewRouter(Config{Auth: v, Env: "test", Store: st, LetsRoll: letsroll.New("http://127.0.0.1:1"), ServiceReleaseRoleARN: cfgRole})
+	// Game 77 was adopted into LINKED1: its GAME# pointer, as Store.Adopt writes it.
+	if _, err := mem.PutItem(ctx, &dynamodb.PutItemInput{Item: map[string]types.AttributeValue{
+		"pk": &types.AttributeValueMemberS{Value: "GAME#77"}, "sk": &types.AttributeValueMemberS{Value: "GAME"},
+		"payload": &types.AttributeValueMemberS{Value: `{"party_id":"LINKED1"}`},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Auth: v, Env: "test", Store: st, LetsRoll: letsroll.New("http://127.0.0.1:1"), ServiceReleaseRoleARN: cfgRole}
+	r := NewRouter(cfg)
 	ask := func(id, query, caller string) *httptest.ResponseRecorder {
 		path := "/api/party/parties/" + id + "/gm"
 		evt := events.APIGatewayV2HTTPRequest{
@@ -246,7 +257,8 @@ func TestServiceGM(t *testing.T) {
 		{"the GM", "STUB1", "sub=gm-sub", okCaller, 200, `{"am_gm":true}`},
 		{"not the GM", "STUB1", "sub=someone", okCaller, 200, `{"am_gm":false}`},
 		{"linked: ask Let's Roll", "LINKED1", "sub=gm-sub", okCaller, 200, `{"lets_roll_game_id":"77"}`},
-		{"a Let's Roll game id PT holds nothing for", "77", "sub=gm-sub", okCaller, 404, ""},
+		{"an adopted game id follows to its party", "77", "sub=gm-sub", okCaller, 200, `{"lets_roll_game_id":"77"}`},
+		{"a Let's Roll game id PT holds nothing for", "88", "sub=gm-sub", okCaller, 404, ""},
 		{"no such party", "NOPE", "sub=gm-sub", okCaller, 404, ""},
 		{"no sub", "STUB1", "", okCaller, 400, ""},
 		{"another IAM role", "STUB1", "sub=gm-sub", "arn:aws:sts::123456789012:assumed-role/some-other-service/s", 403, ""},
@@ -256,5 +268,11 @@ func TestServiceGM(t *testing.T) {
 		if rec.Code != c.code || (c.body != "" && strings.TrimSpace(rec.Body.String()) != c.body) {
 			t.Errorf("%s: %d %s, want %d %s", c.name, rec.Code, rec.Body, c.code, c.body)
 		}
+	}
+	// With no release role configured, even the right identity is refused.
+	cfg.ServiceReleaseRoleARN = ""
+	r = NewRouter(cfg)
+	if rec := ask("STUB1", "sub=gm-sub", okCaller); rec.Code != http.StatusForbidden {
+		t.Errorf("role unset: %d %s, want 403", rec.Code, rec.Body)
 	}
 }
