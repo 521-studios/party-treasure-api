@@ -104,10 +104,12 @@ result instead of duplicating.
 ## Dev
 ```bash
 docker compose up                        # Air hot-reload on :8092
-cd service && go test ./...              # unit tests
+cd service && GOFLAGS=-p=4 GOMAXPROCS=4 nice -n 19 ionice -c3 go test ./...   # unit tests
 ```
 
 ## Conventions
 - `gofmt` clean (CI + pre-commit gate); `go vet` clean; tests via `go test`.
+- On ares, every go build/vet/test (reviewers' too) runs throttled as above; check `uptime` and
+  `/proc/pressure/memory` between rounds.
 - All work via PR; staging deploys on merge.
 - IaC CLI is `tofu` (OpenTofu, same as CI); `terraform` isn't installed on ares. Run `tofu fmt`/`validate`/`plan` in `terraform/`.
