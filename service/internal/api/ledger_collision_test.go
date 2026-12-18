@@ -32,7 +32,7 @@ func TestRelease_ClientULIDCollidesWithMove_409(t *testing.T) {
 	}
 
 	// The move row is intact (still an assign with gp 5, not clobbered to a release).
-	got, found, err := h.cfg.Store.GetLedgerEntry(context.Background(), "g1", "COLLIDE1")
+	got, found, err := h.cfg.Store.GetLedgerEntry(context.Background(), "41", "COLLIDE1")
 	if err != nil || !found {
 		t.Fatalf("move lookup = (found=%v, err=%v), want found", found, err)
 	}

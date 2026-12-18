@@ -108,7 +108,7 @@ func TestLedger_MoveCollidingWithSaleIs409(t *testing.T) {
 	if rec := do(t, partyRoutes(gm), http.MethodPost, sellPath(id), `{"client_ulid":"SALE1","coins":{"gp":4}}`); rec.Code != http.StatusCreated {
 		t.Fatalf("sell = %d; body=%s", rec.Code, rec.Body)
 	}
-	rec := do(t, partyRoutes(gm), http.MethodPost, "/api/party/parties/g1/ledger",
+	rec := do(t, partyRoutes(gm), http.MethodPost, "/api/party/parties/41/ledger",
 		`{"kind":"assign","client_ulid":"SALE1","to":"CHARACTER#1","coins":{"gp":4}}`)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("move reusing a sale's id = %d, want 409; body=%s", rec.Code, rec.Body)
@@ -176,7 +176,7 @@ func TestSell_LostRaceToSameIDReplays(t *testing.T) {
 	gm, race, st := newRaceHandler(t)
 	id := seedItem(t, gm)
 	race.before = func() { // the same sale, committed by a parallel request
-		_, _, err := st.SellItem(context.Background(), "g1", id, func(it model.Item) (model.Item, *model.Item, model.LedgerEntry, error) {
+		_, _, err := st.SellItem(context.Background(), "41", id, func(it model.Item) (model.Item, *model.Item, model.LedgerEntry, error) {
 			return model.ApplyPartialSale(it, model.SellInput{ClientULID: "SALE1", Coins: model.Currency{GP: 6}}, time.Now().UTC(), it.Owner)
 		})
 		if err != nil {
@@ -195,7 +195,7 @@ func TestSell_ItemChangedMidSaleIs409(t *testing.T) {
 	gm, race, st := newRaceHandler(t)
 	id := seedItem(t, gm)
 	race.before = func() { // a GM edit lands between the read and the write
-		_, _ = st.UpdateItem(context.Background(), "g1", id, func(it model.Item) (model.Item, error) {
+		_, _ = st.UpdateItem(context.Background(), "41", id, func(it model.Item) (model.Item, error) {
 			it.Name = "renamed meanwhile"
 			return it, nil
 		})
@@ -211,14 +211,14 @@ func TestSell_ItemChangedMidSaleIs409(t *testing.T) {
 func TestLedger_MoveLosingRaceToSaleIs409AndKeepsTheSale(t *testing.T) {
 	gm, race, st := newRaceHandler(t)
 	race.before = func() {
-		_ = st.PutLedger(context.Background(), "g1", model.LedgerEntry{ID: "M1", Kind: model.LedgerSale, Coins: model.Currency{GP: 9}})
+		_ = st.PutLedger(context.Background(), "41", model.LedgerEntry{ID: "M1", Kind: model.LedgerSale, Coins: model.Currency{GP: 9}})
 	}
-	rec := do(t, partyRoutes(gm), http.MethodPost, "/api/party/parties/g1/ledger",
+	rec := do(t, partyRoutes(gm), http.MethodPost, "/api/party/parties/41/ledger",
 		`{"kind":"adjust","client_ulid":"M1","owner":"CHARACTER#1","coins":{"gp":1}}`)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("move losing a race to a sale = %d, want 409; body=%s", rec.Code, rec.Body)
 	}
-	if e, _, _ := st.GetLedgerEntry(context.Background(), "g1", "M1"); e.Kind != model.LedgerSale || e.Coins.GP != 9 {
+	if e, _, _ := st.GetLedgerEntry(context.Background(), "41", "M1"); e.Kind != model.LedgerSale || e.Coins.GP != 9 {
 		t.Fatalf("sale entry was overwritten: %+v", e)
 	}
 }
@@ -226,7 +226,7 @@ func TestLedger_MoveLosingRaceToSaleIs409AndKeepsTheSale(t *testing.T) {
 func TestRelease_LosingRaceForItsIDIs409(t *testing.T) {
 	gm, race, st := newRaceHandler(t)
 	race.before = func() {
-		_ = st.PutLedger(context.Background(), "g1", model.LedgerEntry{ID: "R1", Kind: model.LedgerSale, Coins: model.Currency{GP: 9}})
+		_ = st.PutLedger(context.Background(), "41", model.LedgerEntry{ID: "R1", Kind: model.LedgerSale, Coins: model.Currency{GP: 9}})
 	}
 	rec := do(t, partyRoutes(gm), http.MethodPost, relPath, `{"client_ulid":"R1","coins":{"gp":1}}`)
 	if rec.Code != http.StatusConflict {
@@ -237,7 +237,7 @@ func TestRelease_LosingRaceForItsIDIs409(t *testing.T) {
 // itemCount is how many items the table holds for the party.
 func itemCount(t *testing.T, st *store.Store) int {
 	t.Helper()
-	items, err := st.ListItems(context.Background(), "g1")
+	items, err := st.ListItems(context.Background(), "41")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func itemCount(t *testing.T, st *store.Store) int {
 func TestRelease_LosingRaceWritesNoItems(t *testing.T) {
 	gm, race, st := newRaceHandler(t)
 	race.before = func() { // a non-release entry takes the id between check and write
-		_ = st.PutLedger(context.Background(), "g1", model.LedgerEntry{ID: "R1", Kind: model.LedgerSale, Coins: model.Currency{GP: 9}})
+		_ = st.PutLedger(context.Background(), "41", model.LedgerEntry{ID: "R1", Kind: model.LedgerSale, Coins: model.Currency{GP: 9}})
 	}
 	rec := do(t, partyRoutes(gm), http.MethodPost, relPath,
 		`{"client_ulid":"R1","items":[{"ref":{"game_id":"Weapons:1"},"name":"Sword","qty":1}]}`)
@@ -263,7 +263,7 @@ func TestRelease_LosingRaceToSameReleaseReplays(t *testing.T) {
 	gm, race, st := newRaceHandler(t)
 	race.before = func() { // the same release, committed by a parallel request
 		it := model.Item{ID: "WINNER", Name: "Sword", Qty: 1, Owner: model.OwnerPool, Status: model.StatusHeld}
-		err := st.CreateRelease(context.Background(), "g1", []model.Item{it},
+		err := st.CreateRelease(context.Background(), "41", []model.Item{it},
 			model.LedgerEntry{ID: "R1", Kind: model.LedgerRelease, ItemIDs: []string{"WINNER"}})
 		if err != nil {
 			t.Errorf("parallel release: %v", err)

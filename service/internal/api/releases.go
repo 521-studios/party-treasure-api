@@ -74,6 +74,9 @@ func (h *handler) resolveParty(w http.ResponseWriter, r *http.Request) (partyAcc
 	case !errors.Is(err, store.ErrNotFound):
 		internalError(w, r, "could not read the party", err)
 		return partyAccess{}, false
+	case !gameIDRe.MatchString(partyID): // no party here, and not a game id lets-roll can answer for
+		writeJSON(w, http.StatusNotFound, errBody("no such party"))
+		return partyAccess{}, false
 	}
 	bearer := auth.RawToken(ctx)
 	if bearer == "" { // shouldn't happen behind the auth middleware
