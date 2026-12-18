@@ -50,8 +50,8 @@ func TestRunPurge(t *testing.T) {
 		t.Fatal("a failed queue read must fail the run")
 	}
 	f = &fakePurge{due: due, failOn: "A"}
-	if err := runPurge(context.Background(), f, time.Now()); err == nil || len(f.done) != 0 {
-		t.Fatalf("a failed purge must stop the run: err %v, done %v", err, f.done)
+	if err := runPurge(context.Background(), f, time.Now()); err == nil || strings.Join(f.done, ",") != "B" {
+		t.Fatalf("a failed party must not hold up the rest, and must fail the run: err %v, done %v", err, f.done)
 	}
 
 	// Nearly out of time: stop cleanly and leave the rest for the next run.

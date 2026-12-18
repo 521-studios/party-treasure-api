@@ -19,23 +19,31 @@ type purgeStore interface {
 }
 
 // runPurge erases every deleted party that's due (5c66), logging one line per
-// party: its id and row counts, never a sub. It stops early, without error, when
-// ctx is nearly out: the next run carries on from the queue.
+// party: its id and row counts, never a sub. A party that fails is logged and
+// skipped, so it can't hold up the rest; the run then fails, so the schedule
+// retries. It stops early, without error, when ctx is nearly out: the next run
+// carries on from the queue.
 func runPurge(ctx context.Context, st purgeStore, now time.Time) error {
 	due, err := st.DuePurges(ctx, now)
 	if err != nil {
 		return fmt.Errorf("purge: list due: %w", err)
 	}
+	failed := 0
 	for i, d := range due {
 		if dl, ok := ctx.Deadline(); ok && time.Until(dl) < 10*time.Second {
 			slog.Warn("purge: out of time; the next run continues", "left", len(due)-i)
-			return nil
+			break
 		}
 		n, err := st.PurgeParty(ctx, d, now)
 		if err != nil {
-			return fmt.Errorf("purge: party %s: %w", d.PartyID, err)
+			failed++
+			slog.Error("purge failed", "party", d.PartyID, "rows", map[string]int(n), "err", err)
+			continue
 		}
 		slog.Info("purged party", "party", d.PartyID, "rows", map[string]int(n))
+	}
+	if failed > 0 {
+		return fmt.Errorf("purge: %d of %d parties failed", failed, len(due))
 	}
 	return nil
 }

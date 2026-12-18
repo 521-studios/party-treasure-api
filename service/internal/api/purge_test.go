@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/521studios/party-treasure-api/internal/store"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
 // rowsMentioning counts rows whose key or payload holds s.
@@ -99,5 +101,39 @@ func TestPurge_ErasesDueDeletedPartiesOnly(t *testing.T) {
 	before := rowsMentioning(mem, kept)
 	if n, err := st.PurgeParty(ctx, due[0], time.Now()); err != nil || len(n) != 0 || rowsMentioning(mem, kept) != before-1 || purgeMarkers(mem) != 0 {
 		t.Fatalf("early purge erased %v (err %v); want only its marker", n, err)
+	}
+
+	// A run that stopped after deleting META (so after the pointers, which go
+	// first): the next one finishes the partition and the marker.
+	asUser(t, "gm-sub", nil, func(t *testing.T) {
+		want(t, do(t, r, http.MethodPost, "/api/party/parties/"+kept+"/restore", ""), http.StatusOK, "restore kept")
+		want(t, do(t, r, http.MethodDelete, "/api/party/parties/"+kept, ""), http.StatusNoContent, "delete kept again")
+	})
+	for k, it := range mem.items {
+		if pk := av(it["pk"]); pk != "PURGE" && (pk != "PARTY#"+kept || av(it["sk"]) == "META") && strings.Contains(k+av(it["payload"]), kept) {
+			delete(mem.items, k) // the pointers and META, as the first run left it
+		}
+	}
+	due, _ = st.DuePurges(ctx, late)
+	if len(due) != 1 {
+		t.Fatalf("due = %v", due)
+	}
+	if _, err := st.PurgeParty(ctx, due[0], late); err != nil || rowsMentioning(mem, "PARTY#"+kept) != 0 || purgeMarkers(mem) != 0 {
+		t.Fatalf("resumed purge: err %v, %d partition rows left", err, rowsMentioning(mem, "PARTY#"+kept))
+	}
+
+	// A stale marker for a party that's live again loses only the marker.
+	if _, err := mem.PutItem(ctx, &dynamodb.PutItemInput{Item: map[string]types.AttributeValue{
+		"pk": &types.AttributeValueMemberS{Value: "PURGE"}, "sk": &types.AttributeValueMemberS{Value: "2000-01-01T00:00:00Z#" + restored},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	before = rowsMentioning(mem, restored)
+	due, _ = st.DuePurges(ctx, late)
+	if len(due) != 1 || due[0].PartyID != restored {
+		t.Fatalf("due = %v", due)
+	}
+	if n, err := st.PurgeParty(ctx, due[0], late); err != nil || len(n) != 0 || rowsMentioning(mem, restored) != before-1 || purgeMarkers(mem) != 0 {
+		t.Fatalf("stale marker erased %v (err %v); want only the marker", n, err)
 	}
 }

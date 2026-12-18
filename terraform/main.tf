@@ -192,9 +192,34 @@ resource "aws_cloudwatch_log_group" "purge" {
   tags              = local.tags
 }
 
+# Its own role: only what the purge does (read the queue and partitions, delete rows), and logs.
+resource "aws_iam_role" "purge" {
+  name               = "${local.name}-purge"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+  tags               = local.tags
+}
+
+resource "aws_iam_role_policy_attachment" "purge_basic" {
+  role       = aws_iam_role.purge.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "purge_dynamo" {
+  statement {
+    actions   = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:DeleteItem"]
+    resources = [aws_dynamodb_table.party.arn]
+  }
+}
+
+resource "aws_iam_role_policy" "purge_dynamo" {
+  name   = "${local.name}-purge-dynamo"
+  role   = aws_iam_role.purge.id
+  policy = data.aws_iam_policy_document.purge_dynamo.json
+}
+
 resource "aws_lambda_function" "purge" {
   function_name    = "${local.name}-purge"
-  role             = aws_iam_role.lambda.arn
+  role             = aws_iam_role.purge.arn
   filename         = var.lambda_zip_path
   source_code_hash = filebase64sha256(var.lambda_zip_path)
   handler          = "bootstrap"
