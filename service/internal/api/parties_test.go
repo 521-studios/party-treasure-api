@@ -297,8 +297,18 @@ func TestCreateParty_CapPerUser(t *testing.T) {
 		return do(t, r, http.MethodPost, "/api/party/parties", `{"name":"Crew","client_ulid":"`+ulid+`"}`)
 	}
 	var first string
+	// A party gm-sub only plays in doesn't count against them.
+	var other, tok string
 	asUser(t, "other", nil, func(t *testing.T) {
-		want(t, create("O1"), http.StatusCreated, "another user's party")
+		other = decodeAs[partyView](t, create("O1")).ID
+		want(t, do(t, r, http.MethodPost, "/api/party/parties/"+other+"/characters", `{"name":"Pip","client_ulid":"P"}`), http.StatusCreated, "add P")
+		tok = decodeAs[inviteView](t, do(t, r, http.MethodPut, "/api/party/parties/"+other+"/invite", `{}`)).Token
+	})
+	asUser(t, "gm-sub", nil, func(t *testing.T) {
+		want(t, do(t, r, http.MethodPost, "/api/party/invites/claim", `{"token":"`+tok+`","character_id":"P"}`), http.StatusOK, "play in another's party")
+		if l := decodeAs[[]partyView](t, do(t, r, http.MethodGet, "/api/party/parties", "")); len(l) != 1 || l[0].ID != other {
+			t.Fatalf("gm-sub's parties = %+v", l)
+		}
 	})
 	asUser(t, "gm-sub", nil, func(t *testing.T) {
 		rec := create("C1")
@@ -318,4 +328,20 @@ func TestCreateParty_CapPerUser(t *testing.T) {
 	asUser(t, "gm-sub", nil, func(t *testing.T) {
 		want(t, create("C4"), http.StatusCreated, "after linking one")
 	})
+}
+
+func TestPartyCapConfig(t *testing.T) {
+	if (Config{}).partyCap() != DefaultPartyCap || (Config{PartyCap: 7}).partyCap() != 7 {
+		t.Fatal("partyCap: unset must be the default, a set cap itself")
+	}
+	for v, wantN := range map[string]int{"": 0, "1": 1, "200": 200} {
+		if n, err := parsePartyCap(v); err != nil || n != wantN {
+			t.Errorf("parsePartyCap(%q) = %d, %v", v, n, err)
+		}
+	}
+	for _, v := range []string{"0", "-3", "fifty", "5x"} {
+		if _, err := parsePartyCap(v); err == nil {
+			t.Errorf("parsePartyCap(%q) accepted", v)
+		}
+	}
 }

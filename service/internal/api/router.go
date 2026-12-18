@@ -35,6 +35,13 @@ type Config struct {
 // DefaultPartyCap is PartyCap when PARTY_CAP is unset.
 const DefaultPartyCap = 50
 
+func (c Config) partyCap() int {
+	if c.PartyCap > 0 {
+		return c.PartyCap
+	}
+	return DefaultPartyCap
+}
+
 // NewRouter wires the routes. The same *chi.Mux is served by cmd/lambda (via the
 // API-Gateway-v2 proxy adapter) and cmd/local (via net/http).
 func NewRouter(cfg Config) *chi.Mux {

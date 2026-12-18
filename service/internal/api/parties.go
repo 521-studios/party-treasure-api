@@ -99,10 +99,7 @@ func (h *handler) createParty(w http.ResponseWriter, r *http.Request) {
 // ponytail: count-then-create isn't atomic, so racing creates can pass the cap by
 // a few; a counter row in CreateParty's transaction if that ever matters.
 func (h *handler) atPartyCap(w http.ResponseWriter, r *http.Request, sub, clientULID string) (full, ok bool) {
-	limit := h.cfg.PartyCap
-	if limit <= 0 {
-		limit = DefaultPartyCap
-	}
+	limit := h.cfg.partyCap()
 	ps, err := h.cfg.Store.ListUserParties(r.Context(), sub)
 	if err != nil {
 		internalError(w, r, "could not count your parties", err)
