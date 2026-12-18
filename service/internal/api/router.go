@@ -94,6 +94,10 @@ func (h *handler) routes(r chi.Router, bearer func(http.Handler) http.Handler) {
 			// An adopted game id resolves to its party; writes wait out a relink.
 			r.Use(h.followAdoption)
 			r.With(h.requireMember).Get("/", h.getParty)
+			// Delete hides a stub for store.PurgeAfter; restore undoes it (5c66).
+			// Not behind requireGM: a hidden party is a 404 to resolveParty.
+			r.Delete("/", h.deleteParty)
+			r.Post("/restore", h.restoreParty)
 			// The local roster: a stub's, or an adopted party's leftover rows.
 			r.With(h.requireMember).Get("/characters", h.listCharacters)
 			r.With(h.requireGM).Post("/characters", h.createCharacter)

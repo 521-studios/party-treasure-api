@@ -59,6 +59,11 @@ additive-only, so compat surface (e.g. trades' legacy `item_ids`) stays out. Lin
 Single DynamoDB table keyed `PARTY#<party_id>` / (`SETTINGS` | `ITEM#<ulid>` |
 `LEDGER#<ulid>` | `TRADE#<ulid>` | `TRADEVER#<owner>` | `META` | `CHAR#<id>` | `INVITE`),
 plus `GAME#<game_id>` / `GAME` → the party a lets-roll game was adopted into.
+A deleted stub (5c66) has META `deleted_at` and a `PURGE` / `<deleted_at>#<id>` row; nothing
+else changes, so `restore` clears both. `store.GetMeta` answers ErrNotFound for it, which hides
+it from every read path, list and the cap count; only delete/restore/`?deleted=true`/purge use
+`GetMetaIncludingDeleted`. Service releases skip resolveParty, so `isDeletedParty` guards them.
+After `store.PurgeAfter` (30 days) it can't be restored and the purge job erases it.
 Party ids are opaque (521-architect modules-and-parties.md): a legacy party's is its
 lets-roll game id (no `META`; lets-roll answers membership and roster); a stub's is a
 server-minted ULID (never client-chosen: it could equal a game id and take over that

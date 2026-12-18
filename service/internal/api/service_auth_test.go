@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/521studios/party-treasure-api/internal/auth"
 	"github.com/521studios/party-treasure-api/internal/letsroll"
@@ -215,12 +216,16 @@ func TestServiceGM(t *testing.T) {
 	mem := newMem()
 	st := store.New(mem, "t")
 	ctx := context.Background()
-	for _, id := range []string{"STUB1", "LINKED1"} {
+	for _, id := range []string{"STUB1", "LINKED1", "HIDDEN1"} {
 		if _, _, err := st.CreateParty(ctx, model.PartyMeta{ID: id, Name: id, GMSub: "gm-sub"}, "C-"+id); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if _, err := st.UpdateMeta(ctx, "LINKED1", func(m model.PartyMeta) model.PartyMeta { m.LetsRollGameID = "77"; return m }); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if _, err := st.SetDeleted(ctx, "HIDDEN1", &now, func(model.PartyMeta) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	// Game 77 was adopted into LINKED1: its GAME# pointer, as Store.Adopt writes it.
@@ -260,6 +265,7 @@ func TestServiceGM(t *testing.T) {
 		{"an adopted game id follows to its party", "77", "sub=gm-sub", okCaller, 200, `{"lets_roll_game_id":"77"}`},
 		{"a Let's Roll game id PT holds nothing for", "88", "sub=gm-sub", okCaller, 404, ""},
 		{"no such party", "NOPE", "sub=gm-sub", okCaller, 404, ""},
+		{"a deleted party is gone, even to its GM (5c66)", "HIDDEN1", "sub=gm-sub", okCaller, 404, ""},
 		{"no sub", "STUB1", "", okCaller, 400, ""},
 		{"another IAM role", "STUB1", "sub=gm-sub", "arn:aws:sts::123456789012:assumed-role/some-other-service/s", 403, ""},
 		{"no IAM identity", "STUB1", "sub=gm-sub", "", 403, ""},

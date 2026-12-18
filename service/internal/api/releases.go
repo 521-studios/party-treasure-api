@@ -144,7 +144,11 @@ func (h *handler) requireReleaseAuth(next http.Handler) http.Handler {
 		if h.cfg.ServiceReleaseRoleARN != "" &&
 			IsServiceReleaseCaller(callerUserARN(r.Context()), h.cfg.ServiceReleaseRoleARN) {
 			// Trusted service release: it is GM-authorized by identity; do NOT
-			// verify a bearer or call lets-roll.
+			// verify a bearer or call lets-roll. It still never reaches a deleted
+			// party (5c66), which resolveParty would 404 on the bearer path.
+			if h.isDeletedParty(w, r) {
+				return
+			}
 			next.ServeHTTP(w, r.WithContext(withGM(r.Context(), true)))
 			return
 		}
@@ -420,4 +424,21 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 		return false
 	}
 	return true
+}
+
+// isDeletedParty writes the 404 (or a 500) and reports true when {gameID} is a
+// deleted stub. A legacy party has no META and isn't one.
+func (h *handler) isDeletedParty(w http.ResponseWriter, r *http.Request) bool {
+	m, err := h.cfg.Store.GetMetaIncludingDeleted(r.Context(), chi.URLParam(r, "gameID"))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return false
+	case err != nil:
+		internalError(w, r, "could not read the party", err)
+		return true
+	case m.DeletedAt != nil:
+		writeJSON(w, http.StatusNotFound, errBody("no such party"))
+		return true
+	}
+	return false
 }

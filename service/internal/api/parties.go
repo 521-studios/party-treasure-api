@@ -23,6 +23,9 @@ type partyView struct {
 	AmGM           bool   `json:"am_gm"`
 	LetsRollGameID string `json:"lets_roll_game_id,omitempty"` // absent on a stub
 	Relinking      bool   `json:"relinking,omitempty"`         // a link that hasn't finished: the GM re-POSTs /adopt
+	// A deleted party, in ?deleted=true lists only (5c66).
+	DeletedAt *time.Time `json:"deleted_at,omitempty"`
+	PurgeAt   *time.Time `json:"purge_at,omitempty"`
 }
 
 type characterView struct {
@@ -82,6 +85,10 @@ func (h *handler) createParty(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, errBody("a concurrent request used this client_ulid; retry"))
 		return
 	}
+	if errors.Is(err, store.ErrDeleted) {
+		writeDeletedCreate(w)
+		return
+	}
 	if err != nil {
 		internalError(w, r, "could not create the party", err)
 		return
@@ -118,8 +125,10 @@ func (h *handler) atPartyCap(w http.ResponseWriter, r *http.Request, sub, client
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, partyView{ID: p.ID, Name: p.Name, AmGM: p.GMSub == sub})
+	case errors.Is(err, store.ErrDeleted):
+		writeDeletedCreate(w)
 	case errors.Is(err, store.ErrNotFound):
-		writeJSON(w, http.StatusTooManyRequests, errBody(fmt.Sprintf("you already run %d parties, the most one person can; link one to a Let's Roll game to make room", n)))
+		writeJSON(w, http.StatusTooManyRequests, errBody(fmt.Sprintf("you already run %d parties, the most one person can; delete one or link one to a Let's Roll game to make room", n)))
 	default:
 		internalError(w, r, "could not read your earlier create", err)
 		return false, false
@@ -131,6 +140,10 @@ func (h *handler) atPartyCap(w http.ResponseWriter, r *http.Request, sub, client
 // linked to a Let's Roll game are listed by lets-roll's /api/v1/games.
 func (h *handler) listParties(w http.ResponseWriter, r *http.Request) {
 	sub := auth.Subject(r.Context())
+	if r.URL.Query().Get("deleted") == "true" {
+		h.listDeletedParties(w, r, sub)
+		return
+	}
 	ps, err := h.cfg.Store.ListUserParties(r.Context(), sub)
 	if err != nil {
 		internalError(w, r, "could not list your parties", err)
@@ -297,4 +310,91 @@ func (h *handler) serviceGM(w http.ResponseWriter, r *http.Request) {
 		out.AmGM = &gm
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// writeDeletedCreate answers a create replay whose party was deleted since.
+func writeDeletedCreate(w http.ResponseWriter) {
+	writeJSON(w, http.StatusGone, errBody("the party this client_ulid made was deleted; restore it, or create with a new client_ulid"))
+}
+
+// listDeletedParties lists the caller's deleted parties that can still be
+// restored, each with when the purge erases it (5c66).
+func (h *handler) listDeletedParties(w http.ResponseWriter, r *http.Request, sub string) {
+	ps, err := h.cfg.Store.ListDeletedParties(r.Context(), sub, time.Now())
+	if err != nil {
+		internalError(w, r, "could not list your deleted parties", err)
+		return
+	}
+	out := make([]partyView, 0, len(ps))
+	for _, p := range ps {
+		purge := p.DeletedAt.Add(store.PurgeAfter)
+		out = append(out, partyView{ID: p.ID, Name: p.Name, AmGM: true, DeletedAt: p.DeletedAt, PurgeAt: &purge})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+var (
+	errNotPartyGM   = errors.New("only the party's GM can delete or restore it")
+	errAlreadyGone  = errors.New("already deleted")
+	errLinkedParty  = errors.New("linked")
+	errNotRestoring = errors.New("not restorable")
+)
+
+// deleteParty hides an unlinked stub (5c66): it leaves every list and the cap
+// count and answers 404 everywhere, and the GM can restore it for
+// store.PurgeAfter. Deleting it again is a 204.
+func (h *handler) deleteParty(w http.ResponseWriter, r *http.Request) {
+	sub := auth.Subject(r.Context())
+	now := time.Now()
+	_, err := h.cfg.Store.SetDeleted(r.Context(), chi.URLParam(r, "gameID"), &now, func(m model.PartyMeta) error {
+		switch {
+		case sub == "" || m.GMSub != sub:
+			if m.DeletedAt != nil { // hidden: nobody but its GM learns it exists
+				return store.ErrNotFound
+			}
+			return errNotPartyGM
+		case m.DeletedAt != nil:
+			return errAlreadyGone
+		case m.LetsRollGameID != "" || m.Relinking:
+			return errLinkedParty
+		}
+		return nil
+	})
+	switch {
+	case err == nil, errors.Is(err, errAlreadyGone):
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, store.ErrNotFound): // a lets-roll game, or no party at all
+		writeJSON(w, http.StatusNotFound, errBody("no such party"))
+	case errors.Is(err, errNotPartyGM):
+		writeJSON(w, http.StatusForbidden, errBody(errNotPartyGM.Error()))
+	case errors.Is(err, errLinkedParty):
+		writeJSON(w, http.StatusConflict, errBody("this party is linked to a Let's Roll game; delete it there"))
+	case errors.Is(err, store.ErrConflict):
+		writeJSON(w, http.StatusConflict, errBody("the party changed while deleting it; retry"))
+	default:
+		internalError(w, r, "could not delete the party", err)
+	}
+}
+
+// restoreParty undoes deleteParty within store.PurgeAfter. Anyone but the GM,
+// and any party that isn't deleted or is past it, gets 404.
+func (h *handler) restoreParty(w http.ResponseWriter, r *http.Request) {
+	sub := auth.Subject(r.Context())
+	now := time.Now()
+	m, err := h.cfg.Store.SetDeleted(r.Context(), chi.URLParam(r, "gameID"), nil, func(m model.PartyMeta) error {
+		if sub == "" || m.GMSub != sub || m.DeletedAt == nil || !now.Before(m.DeletedAt.Add(store.PurgeAfter)) {
+			return errNotRestoring
+		}
+		return nil
+	})
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, partyView{ID: m.ID, Name: m.Name, AmGM: true})
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, errNotRestoring):
+		writeJSON(w, http.StatusNotFound, errBody("no deleted party with this id to restore"))
+	case errors.Is(err, store.ErrConflict):
+		writeJSON(w, http.StatusConflict, errBody("the party changed while restoring it; retry"))
+	default:
+		internalError(w, r, "could not restore the party", err)
+	}
 }

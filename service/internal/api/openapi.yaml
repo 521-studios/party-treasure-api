@@ -92,7 +92,8 @@ paths:
         party. The server picks the party's id. Retrying with the same `client_ulid`
         returns the party the first call made, with 200. One person may run at most
         50 parties not linked to a Let's Roll game (a deployment can change this); past
-        that a new party is a 429, while a retry still returns its party.
+        that a new party is a 429, while a retry still returns its party. A retry
+        whose party has since been deleted is a 410.
       x-scopes: [pt.write]
       requestBody:
         required: true
@@ -111,14 +112,24 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409": { $ref: "#/components/responses/Conflict" }
+        "410":
+          description: The party this client_ulid made was deleted. Restore it, or create with a new client_ulid.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
         "429":
-          description: You already run as many unlinked parties as one person may.
+          description: You already run as many unlinked parties as one person may. Deleted parties don't count.
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     get:
       tags: [parties]
       summary: Your parties that have no Let's Roll game
-      description: Parties you run or play in. Parties linked to a Let's Roll game are listed by Let's Roll (`GET /api/v1/games`).
+      description: |
+        Parties you run or play in. Parties linked to a Let's Roll game are listed by Let's Roll (`GET /api/v1/games`).
+        With `deleted=true`, instead the parties you GM that were deleted and can still be restored, each with `deleted_at` and `purge_at`.
       x-scopes: [pt.read]
+      parameters:
+        - name: deleted
+          in: query
+          required: false
+          schema: { type: boolean }
       responses:
         "200":
           description: OK
@@ -137,6 +148,36 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "502": { $ref: "#/components/responses/LetsRollDown" }
+    delete:
+      tags: [parties]
+      summary: Delete a party with no Let's Roll game (GM)
+      description: |
+        The party leaves every list and stops counting toward your party limit,
+        and every route answers 404 for it, for everyone. Its GM can restore it,
+        with all its treasure, characters and invite link, for 30 days; after
+        that it is erased. Deleting it again is a 204. A party linked to a Let's
+        Roll game answers 409; delete it in Let's Roll.
+      x-scopes: [pt.write]
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/party/parties/{gameID}/restore:
+    parameters: [{ $ref: "#/components/parameters/gameID" }]
+    post:
+      tags: [parties]
+      summary: Restore a deleted party (GM, within 30 days)
+      description: Anyone but its GM, and any party that isn't deleted or was deleted 30 days ago or more, gets 404.
+      x-scopes: [pt.write]
+      responses:
+        "200": { $ref: "#/components/responses/Party" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
 
   /api/party/parties/{gameID}/characters:
     parameters: [{ $ref: "#/components/parameters/gameID" }]
@@ -777,6 +818,8 @@ components:
         name: { type: string }
         am_gm: { type: boolean }
         lets_roll_game_id: { type: string, description: "The linked Let's Roll game. Absent when the party has none." }
+        deleted_at: { type: string, format: date-time, description: "When the party was deleted. Only in `GET /parties?deleted=true`." }
+        purge_at: { type: string, format: date-time, description: "When a deleted party is erased and can no longer be restored. Only in `GET /parties?deleted=true`." }
         relinking: { type: boolean, description: "True while a link into a Let's Roll game hasn't finished moving the party's treasure; writes answer 409 until the GM re-POSTs adopt with that game. Absent otherwise." }
     Character:
       type: object
