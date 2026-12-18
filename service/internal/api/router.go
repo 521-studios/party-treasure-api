@@ -74,6 +74,8 @@ func NewRouter(cfg Config) *chi.Mux {
 // with a bearer stand-in, so they exercise the real table.
 func (h *handler) routes(r chi.Router, bearer func(http.Handler) http.Handler) {
 	r.With(h.requireReleaseAuth, h.followAdoption).Post("/api/party/parties/{gameID}/releases", h.createRelease)
+	// Server-to-server (SigV4, the release role only): does sub GM this party?
+	r.With(h.followAdoption).Get("/api/party/parties/{gameID}/gm", h.serviceGM)
 
 	// Everything below requires a valid lets-roll OIDC bearer token.
 	r.Group(func(r chi.Router) {

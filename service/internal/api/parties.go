@@ -259,3 +259,42 @@ func (h *handler) renameCharacter(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, viewCharacter(c, auth.Subject(r.Context())))
 }
+
+// serviceGM answers encounter-builder-api, which links a run to a party only for
+// that party's GM and then releases into it as a trusted service (so this check
+// is what keeps one GM's loot out of another's party). SigV4 from the release
+// role only; the user is ?sub=. A stub answers {am_gm}; a linked party answers
+// {lets_roll_game_id} (Let's Roll is its GM authority, and PT holds no user token
+// to ask it with); an id with no party here is a 404 (a legacy party's id is its
+// Let's Roll game id: ask Let's Roll). (oxgu, option A)
+func (h *handler) serviceGM(w http.ResponseWriter, r *http.Request) {
+	if !IsServiceReleaseCaller(callerUserARN(r.Context()), h.cfg.ServiceReleaseRoleARN) {
+		writeJSON(w, http.StatusForbidden, errBody("service callers only"))
+		return
+	}
+	sub := r.URL.Query().Get("sub")
+	if sub == "" {
+		writeJSON(w, http.StatusBadRequest, errBody("sub is required"))
+		return
+	}
+	meta, err := h.cfg.Store.GetMeta(r.Context(), chi.URLParam(r, "gameID"))
+	if errors.Is(err, store.ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, errBody("no party-treasure party with this id; check it as a Let's Roll game"))
+		return
+	}
+	if err != nil {
+		internalError(w, r, "could not read the party", err)
+		return
+	}
+	var out struct {
+		AmGM           *bool  `json:"am_gm,omitempty"`
+		LetsRollGameID string `json:"lets_roll_game_id,omitempty"`
+	}
+	if meta.LetsRollGameID != "" {
+		out.LetsRollGameID = meta.LetsRollGameID
+	} else {
+		gm := meta.GMSub == sub
+		out.AmGM = &gm
+	}
+	writeJSON(w, http.StatusOK, out)
+}
