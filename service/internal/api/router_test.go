@@ -39,10 +39,10 @@ func TestRouter_ProtectedRoutesRequireToken(t *testing.T) {
 	}{
 		"health is public":              {http.MethodGet, "/api/party/healthz", http.StatusOK},
 		"me requires a token":           {http.MethodGet, "/api/party/me", http.StatusUnauthorized},
-		"treasure requires token":       {http.MethodGet, "/api/party/parties/g1/treasure", http.StatusUnauthorized},
-		"releases requires token":       {http.MethodPost, "/api/party/parties/g1/releases", http.StatusUnauthorized},
-		"settings read requires token":  {http.MethodGet, "/api/party/parties/g1/settings", http.StatusUnauthorized},
-		"settings write requires token": {http.MethodPatch, "/api/party/parties/g1/settings", http.StatusUnauthorized},
+		"treasure requires token":       {http.MethodGet, "/api/party/parties/41/treasure", http.StatusUnauthorized},
+		"releases requires token":       {http.MethodPost, "/api/party/parties/41/releases", http.StatusUnauthorized},
+		"settings read requires token":  {http.MethodGet, "/api/party/parties/41/settings", http.StatusUnauthorized},
+		"settings write requires token": {http.MethodPatch, "/api/party/parties/41/settings", http.StatusUnauthorized},
 	}
 	for name, tc := range cases {
 		rec := httptest.NewRecorder()

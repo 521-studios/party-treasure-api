@@ -21,7 +21,7 @@ func seedItem(t *testing.T, gm *handler) string {
 	return res.Items[0].ID
 }
 
-func itemPath(id string) string { return "/api/party/parties/g1/items/" + id }
+func itemPath(id string) string { return "/api/party/parties/41/items/" + id }
 
 func TestUpdateItem_HappyPath(t *testing.T) {
 	mem := newMem()

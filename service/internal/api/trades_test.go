@@ -16,7 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 )
 
-const tradesPath = "/api/party/parties/g1/trades"
+const tradesPath = "/api/party/parties/41/trades"
 
 // releaseOne releases one pool-owned item plus coins and returns the item's id.
 func releaseOne(t *testing.T, router http.Handler, clientULID, coinsJSON string) string {
@@ -225,7 +225,7 @@ func TestTrade_OfferIdempotentReplay(t *testing.T) {
 		t.Fatalf("replay = %d id=%q, want 200 id=CU1; body=%s", rec2.Code, tr2.ID, rec2.Body)
 	}
 
-	trades, err := h.cfg.Store.ListTrades(context.Background(), "g1")
+	trades, err := h.cfg.Store.ListTrades(context.Background(), "41")
 	if err != nil {
 		t.Fatalf("ListTrades: %v", err)
 	}
@@ -255,7 +255,7 @@ func TestTrade_AcceptHappy(t *testing.T) {
 	}
 
 	// Item reassigned From→To, with an "assigned" history event.
-	it, err := h.cfg.Store.GetItem(context.Background(), "g1", itemID)
+	it, err := h.cfg.Store.GetItem(context.Background(), "41", itemID)
 	if err != nil {
 		t.Fatalf("GetItem: %v", err)
 	}
@@ -267,7 +267,7 @@ func TestTrade_AcceptHappy(t *testing.T) {
 	}
 
 	// Coins moved via a trade ledger entry; balances reflect it.
-	ledger, _ := h.cfg.Store.ListLedger(context.Background(), "g1")
+	ledger, _ := h.cfg.Store.ListLedger(context.Background(), "41")
 	var sawTrade bool
 	for _, e := range ledger {
 		if e.Kind == model.LedgerTrade {
@@ -322,7 +322,7 @@ func TestTrade_CoinRuleDecidesCoverage(t *testing.T) {
 		t.Fatalf("exact-change offer of 5 sp from 18 gp = %d, want 400; body=%s", rec.Code, rec.Body)
 	}
 	// The fungible-era offer can't be accepted under exact change either.
-	trades, _ := h.cfg.Store.ListTrades(context.Background(), "g1")
+	trades, _ := h.cfg.Store.ListTrades(context.Background(), "41")
 	if rec := do(t, router, http.MethodPost, tradesPath+"/"+trades[0].ID+"/accept", ""); rec.Code != http.StatusConflict {
 		t.Fatalf("accept under exact = %d, want 409; body=%s", rec.Code, rec.Body)
 	}
@@ -344,15 +344,15 @@ func TestTrade_AcceptFundsDriftIs409(t *testing.T) {
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("accept over-drifted funds = %d, want 409; body=%s", rec.Code, rec.Body)
 	}
-	it, _ := h.cfg.Store.GetItem(context.Background(), "g1", item)
+	it, _ := h.cfg.Store.GetItem(context.Background(), "41", item)
 	if it.Owner != model.OwnerPool {
 		t.Fatalf("item moved despite failed accept: owner=%q", it.Owner)
 	}
-	got, _, _ := h.cfg.Store.GetTrade(context.Background(), "g1", tr.ID)
+	got, _, _ := h.cfg.Store.GetTrade(context.Background(), "41", tr.ID)
 	if got.Status != model.TradeOffered {
 		t.Fatalf("trade status = %q, want still offered", got.Status)
 	}
-	ledger, _ := h.cfg.Store.ListLedger(context.Background(), "g1")
+	ledger, _ := h.cfg.Store.ListLedger(context.Background(), "41")
 	for _, e := range ledger {
 		if e.Kind == model.LedgerTrade {
 			t.Fatal("a trade ledger entry was created despite the failed accept")
@@ -370,11 +370,11 @@ func TestTrade_AcceptItemsOnlyNoLedgerEntry(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("items-only accept = %d, want 200; body=%s", rec.Code, rec.Body)
 	}
-	it, _ := h.cfg.Store.GetItem(context.Background(), "g1", item)
+	it, _ := h.cfg.Store.GetItem(context.Background(), "41", item)
 	if it.Owner != "CHARACTER#1" {
 		t.Fatalf("item not reassigned: owner=%q", it.Owner)
 	}
-	ledger, _ := h.cfg.Store.ListLedger(context.Background(), "g1")
+	ledger, _ := h.cfg.Store.ListLedger(context.Background(), "41")
 	for _, e := range ledger {
 		if e.Kind == model.LedgerTrade {
 			t.Fatal("items-only accept must not create a trade ledger entry")
@@ -389,7 +389,7 @@ func TestTrade_AcceptItemNoLongerOwnedByFromIs409(t *testing.T) {
 	_, tr := postTrade(t, router, `{"from":"POOL","to":"CHARACTER#1","item_ids":["`+itemID+`"]}`)
 
 	// GM reassigns the item elsewhere, invalidating the offer.
-	if rec := do(t, router, http.MethodPatch, "/api/party/parties/g1/items/"+itemID,
+	if rec := do(t, router, http.MethodPatch, "/api/party/parties/41/items/"+itemID,
 		`{"owner":"CHARACTER#9"}`); rec.Code != http.StatusOK {
 		t.Fatalf("patch reassign = %d; body=%s", rec.Code, rec.Body)
 	}
@@ -425,7 +425,7 @@ func TestTrade_DeclineAndCancel(t *testing.T) {
 				t.Fatalf("%s result wrong: %+v", op.action, resolved)
 			}
 			// Item was NOT transferred.
-			it, _ := h.cfg.Store.GetItem(context.Background(), "g1", itemID)
+			it, _ := h.cfg.Store.GetItem(context.Background(), "41", itemID)
 			if it.Owner != model.OwnerPool {
 				t.Fatalf("%s moved the item: owner=%q", op.action, it.Owner)
 			}
@@ -485,7 +485,7 @@ func raceTrade(t *testing.T) (gm *handler, race *raceDynamo, other http.Handler,
 
 func tradeLedger(t *testing.T, h *handler) (entries int, bal map[string]model.Currency) {
 	t.Helper()
-	ledger, err := h.cfg.Store.ListLedger(context.Background(), "g1")
+	ledger, err := h.cfg.Store.ListLedger(context.Background(), "41")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -573,7 +573,7 @@ func TestTrade_CancelDuringAcceptMovesNothing(t *testing.T) {
 	if n, _ := tradeLedger(t, gm); n != 0 {
 		t.Fatalf("cancelled trade still wrote %d ledger entries", n)
 	}
-	if it, _ := gm.cfg.Store.GetItem(context.Background(), "g1", itemID); it.Owner != model.OwnerPool {
+	if it, _ := gm.cfg.Store.GetItem(context.Background(), "41", itemID); it.Owner != model.OwnerPool {
 		t.Fatalf("cancelled trade moved the item to %q", it.Owner)
 	}
 }
@@ -589,7 +589,7 @@ func TestTrade_CancelLosingToAcceptStaysAccepted(t *testing.T) {
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("cancel over an accept = %d, want 409; body=%s", rec.Code, rec.Body)
 	}
-	tr, _, _ := gm.cfg.Store.GetTrade(context.Background(), "g1", id)
+	tr, _, _ := gm.cfg.Store.GetTrade(context.Background(), "41", id)
 	if tr.Status != model.TradeAccepted {
 		t.Fatalf("trade status = %q after money moved, want accepted", tr.Status)
 	}
@@ -599,7 +599,7 @@ func TestTrade_ItemEditedDuringAcceptIs409(t *testing.T) {
 	gm, race, _, id, itemID := raceTrade(t)
 	st := gm.cfg.Store
 	race.before = func() { // a GM edit to the traded item lands between read and write
-		_, _ = st.UpdateItem(context.Background(), "g1", itemID, func(it model.Item) (model.Item, error) {
+		_, _ = st.UpdateItem(context.Background(), "41", itemID, func(it model.Item) (model.Item, error) {
 			it.Name = "renamed meanwhile"
 			return it, nil
 		})
@@ -608,7 +608,7 @@ func TestTrade_ItemEditedDuringAcceptIs409(t *testing.T) {
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed while resolving") {
 		t.Fatalf("accept over an item edit = %d %s, want 409 changed while resolving", rec.Code, rec.Body)
 	}
-	it, _ := st.GetItem(context.Background(), "g1", itemID)
+	it, _ := st.GetItem(context.Background(), "41", itemID)
 	if it.Owner != model.OwnerPool || it.Name != "renamed meanwhile" {
 		t.Fatalf("item = %q owned by %q; want the edit kept and no transfer", it.Name, it.Owner)
 	}
@@ -699,11 +699,11 @@ func TestItemPatch_StaleEditCantUndoATrade(t *testing.T) {
 			t.Errorf("accept = %d; body=%s", rec.Code, rec.Body)
 		}
 	}
-	rec := do(t, partyRoutes(gm), http.MethodPatch, "/api/party/parties/g1/items/"+itemID, `{"name":"Renamed"}`)
+	rec := do(t, partyRoutes(gm), http.MethodPatch, "/api/party/parties/41/items/"+itemID, `{"name":"Renamed"}`)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("stale PATCH = %d, want 409; body=%s", rec.Code, rec.Body)
 	}
-	if it, _ := gm.cfg.Store.GetItem(context.Background(), "g1", itemID); it.Owner != "CHARACTER#1" || it.Name == "Renamed" {
+	if it, _ := gm.cfg.Store.GetItem(context.Background(), "41", itemID); it.Owner != "CHARACTER#1" || it.Name == "Renamed" {
 		t.Fatalf("item = %q owned by %q; want the trade's transfer kept and the stale edit dropped", it.Name, it.Owner)
 	}
 }
@@ -712,18 +712,18 @@ func TestItemPatch_StaleEditCantUnsell(t *testing.T) {
 	gm, race, st := newRaceHandler(t)
 	id := seedItem(t, gm)
 	race.before = func() { // the item is sold between the PATCH's read and write
-		_, _, err := st.SellItem(context.Background(), "g1", id, func(it model.Item) (model.Item, *model.Item, model.LedgerEntry, error) {
+		_, _, err := st.SellItem(context.Background(), "41", id, func(it model.Item) (model.Item, *model.Item, model.LedgerEntry, error) {
 			return model.ApplyPartialSale(it, model.SellInput{ClientULID: "SALE1", Coins: model.Currency{GP: 6}}, time.Now().UTC(), it.Owner)
 		})
 		if err != nil {
 			t.Errorf("parallel sale: %v", err)
 		}
 	}
-	rec := do(t, partyRoutes(gm), http.MethodPatch, "/api/party/parties/g1/items/"+id, `{"for_sale":true}`)
+	rec := do(t, partyRoutes(gm), http.MethodPatch, "/api/party/parties/41/items/"+id, `{"for_sale":true}`)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("stale PATCH = %d, want 409; body=%s", rec.Code, rec.Body)
 	}
-	if it, _ := st.GetItem(context.Background(), "g1", id); it.Status != model.StatusSold {
+	if it, _ := st.GetItem(context.Background(), "41", id); it.Status != model.StatusSold {
 		t.Fatalf("item status = %q, want sold (the stale edit must not un-sell it)", it.Status)
 	}
 }

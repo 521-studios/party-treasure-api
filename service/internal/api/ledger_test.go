@@ -10,7 +10,7 @@ import (
 	"github.com/521studios/party-treasure-api/internal/model"
 )
 
-const ledgerPath = "/api/party/parties/g1/ledger"
+const ledgerPath = "/api/party/parties/41/ledger"
 
 func postLedger(t *testing.T, router http.Handler, body string) (*httptest.ResponseRecorder, model.LedgerEntry) {
 	t.Helper()
@@ -47,7 +47,7 @@ func TestLedger_IdempotentByClientULID(t *testing.T) {
 		t.Fatalf("replay id = %q, want CU1", e2.ID)
 	}
 
-	entries, err := h.cfg.Store.ListLedger(context.Background(), "g1")
+	entries, err := h.cfg.Store.ListLedger(context.Background(), "41")
 	if err != nil {
 		t.Fatalf("ListLedger: %v", err)
 	}

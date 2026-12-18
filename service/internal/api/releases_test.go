@@ -190,8 +190,8 @@ func do(t *testing.T, router http.Handler, method, path, body string) *httptest.
 	return rec
 }
 
-const relPath = "/api/party/parties/g1/releases"
-const treasurePath = "/api/party/parties/g1/treasure"
+const relPath = "/api/party/parties/41/releases"
+const treasurePath = "/api/party/parties/41/treasure"
 
 func TestRelease_NonGMIs403(t *testing.T) {
 	h, _ := newHandler(t, false, 0)
@@ -388,11 +388,31 @@ func TestHandlers_StoreErrorsAre500(t *testing.T) {
 		t.Fatalf("release under store error = %d, want 500", rec.Code)
 	}
 	// Item PATCH: loading the item (GetItem) fails → 500, not a 404 or 409.
-	if rec := do(t, router, http.MethodPatch, "/api/party/parties/g1/items/I1", `{"name":"x"}`); rec.Code != http.StatusInternalServerError {
+	if rec := do(t, router, http.MethodPatch, "/api/party/parties/41/items/I1", `{"name":"x"}`); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("item PATCH under store error = %d, want 500", rec.Code)
 	}
 	// Treasure: the item list (Query) fails → 500.
 	if rec := do(t, router, http.MethodGet, treasurePath, ""); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("treasure under store error = %d, want 500", rec.Code)
 	}
+}
+
+// lets-roll's find_by casts "1abc" or "01" to game 1, and this stub, like it, answers
+// "you're GM" for any id. A party id that's neither a stub nor a canonical game id
+// must be a 404 before lets-roll is asked, or a member of game 1 would own a phantom
+// party under that id. (EB-api #84's twin)
+func TestResolveParty_NonCanonicalGameIDIs404(t *testing.T) {
+	h, mem := newHandler(t, true, 0)
+	for _, id := range []string{"1abc", "01", "-1", "1e3", "41%20"} {
+		for _, rec := range []*httptest.ResponseRecorder{
+			do(t, partyRoutes(h), http.MethodGet, "/api/party/parties/"+id+"/treasure", ""),
+			do(t, partyRoutes(h), http.MethodPost, "/api/party/parties/"+id+"/ledger", `{"client_ulid":"X1","kind":"assign","to":"POOL","coins":{"gp":1}}`),
+		} {
+			want(t, rec, http.StatusNotFound, "id "+id)
+		}
+	}
+	if len(mem.items) != 0 {
+		t.Fatalf("a phantom party was written: %d rows", len(mem.items))
+	}
+	want(t, do(t, partyRoutes(h), http.MethodGet, "/api/party/parties/41/treasure", ""), http.StatusOK, "a canonical game id still resolves")
 }

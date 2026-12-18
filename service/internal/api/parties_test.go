@@ -149,12 +149,12 @@ func TestStubParty_RosterTreasureAndTrades(t *testing.T) {
 func TestLegacyParty_RosterLivesInLetsRoll(t *testing.T) {
 	h, _ := newHandler(t, true, 0)
 	r := partyRoutes(h)
-	got := decodeAs[partyView](t, do(t, r, http.MethodGet, "/api/party/parties/g1", ""))
-	if got.ID != "g1" || got.LetsRollGameID != "g1" || !got.AmGM {
+	got := decodeAs[partyView](t, do(t, r, http.MethodGet, "/api/party/parties/41", ""))
+	if got.ID != "41" || got.LetsRollGameID != "41" || !got.AmGM {
 		t.Fatalf("legacy party = %+v", got)
 	}
-	want(t, do(t, r, http.MethodGet, "/api/party/parties/g1/characters", ""), http.StatusConflict, "legacy roster")
-	want(t, do(t, r, http.MethodPost, "/api/party/parties/g1/characters", `{"name":"x","client_ulid":"X"}`), http.StatusConflict, "legacy add character")
+	want(t, do(t, r, http.MethodGet, "/api/party/parties/41/characters", ""), http.StatusConflict, "legacy roster")
+	want(t, do(t, r, http.MethodPost, "/api/party/parties/41/characters", `{"name":"x","client_ulid":"X"}`), http.StatusConflict, "legacy add character")
 }
 
 // A party whose META names a lets-roll game (an adopted stub) asks lets-roll

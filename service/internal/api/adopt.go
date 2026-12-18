@@ -28,7 +28,10 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-var gameIDRe = regexp.MustCompile(`^[0-9]{1,18}$`)
+// gameIDRe is a canonical Let's Roll game id: digits, no leading zero. lets-roll's
+// find_by casts "1abc" or "01" to game 1, so anything looser would let a member of
+// game 1 reach a phantom party under that id.
+var gameIDRe = regexp.MustCompile(`^[1-9][0-9]{0,17}$`)
 
 // followAdoption runs before every /parties/{gameID} route. A lets-roll game id
 // that was adopted is rewritten to its party's id, so every lookup by game finds

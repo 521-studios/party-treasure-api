@@ -12,7 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
-const settingsPath = "/api/party/parties/g1/settings"
+const settingsPath = "/api/party/parties/41/settings"
 
 func getSettings(t *testing.T, h *handler) model.Party {
 	t.Helper()
@@ -29,7 +29,7 @@ func getSettings(t *testing.T, h *handler) model.Party {
 
 func TestSettings_DefaultsBeforeAnySave(t *testing.T) {
 	gm, _ := newHandler(t, true, 0)
-	if got := getSettings(t, gm); got != (model.Party{GameID: "g1", DefaultSalePercent: 50, SaleProceeds: model.ProceedsOwner, CoinRule: model.CoinFungible}) {
+	if got := getSettings(t, gm); got != (model.Party{GameID: "41", DefaultSalePercent: 50, SaleProceeds: model.ProceedsOwner, CoinRule: model.CoinFungible}) {
 		t.Fatalf("defaults = %+v", got)
 	}
 }
@@ -47,7 +47,7 @@ func TestSettings_PatchSavesOnlyWhatWasSentAndReleasesUseIt(t *testing.T) {
 		t.Fatalf("settings = %+v, want 30%% and pool (the second PATCH kept the first)", got)
 	}
 	id := seedItem(t, gm)
-	if it, _ := gm.cfg.Store.GetItem(context.Background(), "g1", id); it.SalePercent != 30 {
+	if it, _ := gm.cfg.Store.GetItem(context.Background(), "41", id); it.SalePercent != 30 {
 		t.Fatalf("released item sale_percent = %d, want the party's 30", it.SalePercent)
 	}
 }
@@ -89,7 +89,7 @@ func TestSettings_ConcurrentEditIs409(t *testing.T) {
 		t.Fatalf("seed PATCH = %d", rec.Code) // fires nothing: race.before is still nil
 	}
 	race.before = func() { // another GM's edit lands between read and write
-		if _, err := st.UpdateParty(context.Background(), "g1", func(p model.Party) (model.Party, error) {
+		if _, err := st.UpdateParty(context.Background(), "41", func(p model.Party) (model.Party, error) {
 			p.SaleProceeds = model.ProceedsPool
 			return p, nil
 		}); err != nil {
@@ -108,7 +108,7 @@ func TestSettings_ConcurrentEditIs409(t *testing.T) {
 func TestSettings_FirstSaveRacingAnotherIs409(t *testing.T) {
 	gm, race, st := newRaceHandler(t)
 	race.before = func() { // both GMs save first-ever settings at once
-		_, _ = st.UpdateParty(context.Background(), "g1", func(p model.Party) (model.Party, error) {
+		_, _ = st.UpdateParty(context.Background(), "41", func(p model.Party) (model.Party, error) {
 			p.SaleProceeds = model.ProceedsPool
 			return p, nil
 		})
@@ -141,9 +141,9 @@ func TestSell_PoolProceedsCreditThePool(t *testing.T) {
 func TestSettings_RowSavedBeforeSaleProceedsReadsAsOwner(t *testing.T) {
 	gm, mem := newHandler(t, true, 0)
 	row := map[string]types.AttributeValue{ // as stored before 54w6.3 added sale_proceeds
-		"pk":      &types.AttributeValueMemberS{Value: "PARTY#g1"},
+		"pk":      &types.AttributeValueMemberS{Value: "PARTY#41"},
 		"sk":      &types.AttributeValueMemberS{Value: "SETTINGS"},
-		"payload": &types.AttributeValueMemberS{Value: `{"game_id":"g1","default_sale_percent":40}`},
+		"payload": &types.AttributeValueMemberS{Value: `{"game_id":"41","default_sale_percent":40}`},
 	}
 	mem.items[ck(row)] = row
 	if got := getSettings(t, gm); got.SaleProceeds != model.ProceedsOwner || got.DefaultSalePercent != 40 || got.CoinRule != model.CoinFungible {

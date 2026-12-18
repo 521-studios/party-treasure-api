@@ -161,6 +161,8 @@ func TestAdopt_Refusals(t *testing.T) {
 		want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/adopt", `{"game_id":"1","map":{"ez":"2","va":"2"}}`), http.StatusBadRequest, "two characters onto one")
 		want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/adopt", `{"game_id":"abc"}`), http.StatusBadRequest, "non-numeric game")
 		want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/adopt", `{"game_id":"1a"}`), http.StatusBadRequest, "game id with a tail")
+		want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/adopt", `{"game_id":"01"}`), http.StatusBadRequest, "leading zero (lets-roll would cast it to game 1)")
+		want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/adopt", `{"game_id":"0"}`), http.StatusBadRequest, "game zero")
 	})
 }
 
