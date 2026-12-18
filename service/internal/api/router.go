@@ -26,7 +26,14 @@ type Config struct {
 	// trusted service (encounter-builder-api), authorized by its SigV4 caller
 	// identity instead of a GM bearer. Empty disables the service-release path.
 	ServiceReleaseRoleARN string
+
+	// PartyCap is how many unlinked stub parties one user may run (ivnf, PARTY_CAP).
+	// 0 means DefaultPartyCap.
+	PartyCap int
 }
+
+// DefaultPartyCap is PartyCap when PARTY_CAP is unset.
+const DefaultPartyCap = 50
 
 // NewRouter wires the routes. The same *chi.Mux is served by cmd/lambda (via the
 // API-Gateway-v2 proxy adapter) and cmd/local (via net/http).

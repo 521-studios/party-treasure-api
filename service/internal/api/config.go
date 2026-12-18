@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/521studios/party-treasure-api/internal/auth"
@@ -33,6 +34,13 @@ func BuildConfig(ctx context.Context, envDefault string) (Config, error) {
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx)
 	if err != nil {
 		return Config{}, fmt.Errorf("aws config: %w", err)
+	}
+
+	partyCap := 0 // DefaultPartyCap
+	if v := os.Getenv("PARTY_CAP"); v != "" {
+		if partyCap, err = strconv.Atoi(v); err != nil || partyCap < 1 {
+			return Config{}, fmt.Errorf("PARTY_CAP must be a positive integer, got %q", v)
+		}
 	}
 
 	env := os.Getenv("ENV")
@@ -76,6 +84,7 @@ func BuildConfig(ctx context.Context, envDefault string) (Config, error) {
 		Store:                 store.New(dynamodb.NewFromConfig(awsCfg), table),
 		LetsRoll:              lr,
 		ServiceReleaseRoleARN: os.Getenv("RELEASE_SERVICE_ROLE_ARN"), // empty = service-release path disabled
+		PartyCap:              partyCap,
 	}, nil
 }
 

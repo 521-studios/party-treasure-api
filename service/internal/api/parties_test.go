@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/521studios/party-treasure-api/internal/letsroll"
@@ -284,4 +285,37 @@ func TestCreateParty_LostRaceAndReadErrors(t *testing.T) {
 		r := partyRoutes(&handler{cfg: Config{Env: "test", Store: store.New(c.db, "t"), LetsRoll: letsroll.New("http://127.0.0.1:1")}})
 		want(t, do(t, r, http.MethodPost, "/api/party/parties", `{"name":"Crew","client_ulid":"C1"}`), c.code, name)
 	}
+}
+
+// Past PartyCap unlinked parties a new create is a 429, a retry of one that went
+// through still answers 200, and another's party or a linked one doesn't count. (ivnf)
+func TestCreateParty_CapPerUser(t *testing.T) {
+	mem := newMem()
+	st := store.New(mem, "t")
+	r := partyRoutes(&handler{cfg: Config{Env: "test", Store: st, LetsRoll: letsroll.New("http://127.0.0.1:1"), PartyCap: 2}})
+	create := func(ulid string) *httptest.ResponseRecorder {
+		return do(t, r, http.MethodPost, "/api/party/parties", `{"name":"Crew","client_ulid":"`+ulid+`"}`)
+	}
+	var first string
+	asUser(t, "other", nil, func(t *testing.T) {
+		want(t, create("O1"), http.StatusCreated, "another user's party")
+	})
+	asUser(t, "gm-sub", nil, func(t *testing.T) {
+		rec := create("C1")
+		want(t, rec, http.StatusCreated, "first")
+		first = decodeAs[partyView](t, rec).ID
+		want(t, create("C2"), http.StatusCreated, "second")
+		rec = create("C3")
+		want(t, rec, http.StatusTooManyRequests, "third, over the cap")
+		if !strings.Contains(rec.Body.String(), "you already run 2 parties") {
+			t.Fatalf("429 body = %s", rec.Body)
+		}
+		want(t, create("C2"), http.StatusOK, "retry of the second at the cap")
+	})
+	if _, err := st.UpdateMeta(context.Background(), first, func(m model.PartyMeta) model.PartyMeta { m.LetsRollGameID = "77"; return m }); err != nil {
+		t.Fatal(err)
+	}
+	asUser(t, "gm-sub", nil, func(t *testing.T) {
+		want(t, create("C4"), http.StatusCreated, "after linking one")
+	})
 }

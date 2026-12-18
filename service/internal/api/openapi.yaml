@@ -90,7 +90,9 @@ paths:
         For a group that doesn't use Let's Roll. The party's characters live here
         (`/characters`); everything else (treasure, ledger, trades) works as on any
         party. The server picks the party's id. Retrying with the same `client_ulid`
-        returns the party the first call made, with 200.
+        returns the party the first call made, with 200. One person may run at most
+        50 parties not linked to a Let's Roll game (a deployment can change this); past
+        that a new party is a 429, while a retry still returns its party.
       x-scopes: [pt.write]
       requestBody:
         required: true
@@ -109,6 +111,9 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409": { $ref: "#/components/responses/Conflict" }
+        "429":
+          description: You already run as many unlinked parties as one person may.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     get:
       tags: [parties]
       summary: Your parties that have no Let's Roll game

@@ -94,24 +94,29 @@ func (s *Store) CreateParty(ctx context.Context, p model.PartyMeta, clientULID s
 	if err = conflictOr(err); !errors.Is(err, ErrConflict) {
 		return model.PartyMeta{}, false, err
 	}
-	row, err := s.getPayload(ctx, createKey(p.GMSub, clientULID))
+	cur, err := s.PriorCreate(ctx, p.GMSub, clientULID)
 	if errors.Is(err, ErrNotFound) { // lost to a concurrent write that isn't ours to replay
 		return model.PartyMeta{}, false, ErrConflict
 	}
 	if err != nil {
 		return model.PartyMeta{}, false, err
 	}
+	return cur, false, nil
+}
+
+// PriorCreate returns the party sub already made with clientULID, or ErrNotFound.
+func (s *Store) PriorCreate(ctx context.Context, sub, clientULID string) (model.PartyMeta, error) {
+	row, err := s.getPayload(ctx, createKey(sub, clientULID))
+	if err != nil {
+		return model.PartyMeta{}, err
+	}
 	prior, err := decodePayload[struct {
 		PartyID string `json:"party_id"`
 	}](row)
 	if err != nil {
-		return model.PartyMeta{}, false, err
+		return model.PartyMeta{}, err
 	}
-	cur, err := s.GetMeta(ctx, prior.PartyID)
-	if err != nil {
-		return model.PartyMeta{}, false, err
-	}
-	return cur, false, nil
+	return s.GetMeta(ctx, prior.PartyID)
 }
 
 // ListUserParties returns the stub parties sub is GM or a player of.
