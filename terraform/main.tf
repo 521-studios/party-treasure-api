@@ -20,6 +20,9 @@ data "aws_caller_identity" "current" {}
 
 locals {
   name = "party-treasure-api-${var.env}"
+  # 521-infra's runtime boundary (lambda-app-deploy-policy): the deploy role may only
+  # create or change PT's runtime roles with it attached, and it caps what they can do.
+  runtime_boundary_arn = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:policy/${local.name}-runtime-boundary"
   # The encounter-builder-api execution role is deterministically named
   # encounter-builder-api-<env>; it is the only service allowed to post releases.
   encounter_role_arn = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/encounter-builder-api-${var.env}"
@@ -68,9 +71,10 @@ data "aws_iam_policy_document" "lambda_assume" {
 }
 
 resource "aws_iam_role" "lambda" {
-  name               = local.name
-  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
-  tags               = local.tags
+  name                 = local.name
+  permissions_boundary = local.runtime_boundary_arn
+  assume_role_policy   = data.aws_iam_policy_document.lambda_assume.json
+  tags                 = local.tags
 }
 
 resource "aws_iam_role_policy_attachment" "basic" {
@@ -194,9 +198,10 @@ resource "aws_cloudwatch_log_group" "purge" {
 
 # Its own role: only what the purge does (read the queue and partitions, delete rows), and logs.
 resource "aws_iam_role" "purge" {
-  name               = "${local.name}-purge"
-  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
-  tags               = local.tags
+  name                 = "${local.name}-purge"
+  permissions_boundary = local.runtime_boundary_arn
+  assume_role_policy   = data.aws_iam_policy_document.lambda_assume.json
+  tags                 = local.tags
 }
 
 resource "aws_iam_role_policy_attachment" "purge_basic" {
@@ -256,9 +261,10 @@ data "aws_iam_policy_document" "scheduler_assume" {
 }
 
 resource "aws_iam_role" "purge_schedule" {
-  name               = "${local.name}-purge-schedule"
-  assume_role_policy = data.aws_iam_policy_document.scheduler_assume.json
-  tags               = local.tags
+  name                 = "${local.name}-purge-schedule"
+  permissions_boundary = local.runtime_boundary_arn
+  assume_role_policy   = data.aws_iam_policy_document.scheduler_assume.json
+  tags                 = local.tags
 }
 
 data "aws_iam_policy_document" "purge_invoke" {
