@@ -98,7 +98,7 @@ and rejects every auth-service token.
 gh workflow run deploy.yml -R 521-studios/party-treasure-api --ref main -f environment=production
 ```
 The destroy guard refuses any delete or replace; **if it refuses, stop and read the
-plan** (the table is a resource). Expected: Lambda code and env change, plus four new
+plan** (the table is a resource). Expected: Lambda code and env change, plus two new
 `aws_lambda_permission`s (EB's role may invoke the URL and the function; that's
 releases and `/gm`), plus the daily purge (5c66, PR #50): the
 `party-treasure-api-production-purge` Lambda, its log group, two IAM roles with their
@@ -111,11 +111,11 @@ aws lambda get-function-configuration $P --function-name $FN --query 'Environmen
 # LETS_ROLL_URL=https://lets-roll.521studios.com,
 # RELEASE_SERVICE_ROLE_ARN=arn:aws:iam::242258465702:role/encounter-builder-api-production
 ```
-The Function URL is `AWS_IAM`, so `curl` can't reach it. Invoke `/healthz` directly to
+The Function URL is `AWS_IAM`, so `curl` can't reach it. Invoke `/api/party/healthz` directly to
 prove the binary starts (it exits at init if `OIDC_AUDIENCE` is empty):
 ```bash
 aws lambda invoke $P --function-name $FN --cli-binary-format raw-in-base64-out \
-  --payload '{"version":"2.0","rawPath":"/healthz","requestContext":{"http":{"method":"GET","path":"/healthz"}}}' \
+  --payload '{"version":"2.0","rawPath":"/api/party/healthz","requestContext":{"http":{"method":"GET","path":"/api/party/healthz"}}}' \
   "$RB/healthz.json" && cat "$RB/healthz.json"   # statusCode 200
 ```
 
