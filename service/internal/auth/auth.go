@@ -88,7 +88,7 @@ func NewVerifier(ctx context.Context, cfg Config) (*Verifier, error) {
 	// The JWKS cache's background refresh goroutine lives for the ctx passed to
 	// NewCache. Callers hand us a short startup-timeout ctx, which would kill that
 	// goroutine ~30s after boot and freeze key rotation — so detach it (keep
-	// values, drop the deadline). The passed ctx still bounds the startup fetches.
+	// values, drop the deadline). startupTimeout bounds the startup fetches.
 	v := &Verifier{
 		issuer:     cfg.Issuer,
 		audience:   cfg.Audience,
@@ -98,6 +98,8 @@ func NewVerifier(ctx context.Context, cfg Config) (*Verifier, error) {
 		sem:        make(chan struct{}, 1),
 	}
 
+	ctx, cancel := context.WithTimeout(ctx, startupTimeout)
+	defer cancel()
 	var err error
 	jwksURL := cfg.JWKSURL
 	if jwksURL != "" {
@@ -131,6 +133,10 @@ const maxBody = 1 << 20
 // refresh has no other deadline, and while it hangs, cache.Get waits for it
 // whatever the request's ctx says.
 const fetchTimeout = 3 * time.Second
+
+// startupTimeout bounds NewVerifier's fetches together. Lambda kills an init at
+// 10 s, and api.BuildConfig still has a secret to read after this (fk0w).
+const startupTimeout = 2 * time.Second
 
 // capBodies returns a copy of c (nil = http.DefaultClient) whose responses
 // yield at most maxBody bytes, and whose requests time out (fetchTimeout unless
