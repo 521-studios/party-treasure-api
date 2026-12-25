@@ -127,13 +127,22 @@ func NewVerifier(ctx context.Context, cfg Config) (*Verifier, error) {
 // its transport. A truncated body fails to decode, so oversize fails closed.
 const maxBody = 1 << 20
 
+// fetchTimeout bounds every fetch from the provider. The cache's background
+// refresh has no other deadline, and while it hangs, cache.Get waits for it
+// whatever the request's ctx says.
+const fetchTimeout = 3 * time.Second
+
 // capBodies returns a copy of c (nil = http.DefaultClient) whose responses
-// yield at most maxBody bytes.
+// yield at most maxBody bytes, and whose requests time out (fetchTimeout unless
+// c sets its own).
 func capBodies(c *http.Client) *http.Client {
 	if c == nil {
 		c = http.DefaultClient
 	}
 	cc := *c
+	if cc.Timeout == 0 {
+		cc.Timeout = fetchTimeout
+	}
 	rt := cc.Transport
 	if rt == nil {
 		rt = http.DefaultTransport
@@ -267,8 +276,6 @@ func (v *Verifier) fetchKeys(ctx context.Context) (jwk.Set, error) {
 }
 
 func fetchJWKS(ctx context.Context, client *http.Client, url string) (jwk.Set, error) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err

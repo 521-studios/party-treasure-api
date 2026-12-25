@@ -395,6 +395,29 @@ func TestMiddleware_KeyFetchRefused(t *testing.T) {
 	}
 }
 
+// A provider that accepts the connection and never answers. The caller's ctx has
+// no deadline here, as in the cache's background refresh, so only the client's
+// own timeout can end the fetch.
+func TestNewVerifier_HungProviderTimesOut(t *testing.T) {
+	stall := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stall }))
+	defer srv.Close()
+	defer close(stall)
+	done := make(chan error, 1)
+	go func() {
+		_, err := NewVerifier(context.Background(), Config{Issuer: srv.URL, JWKSURL: srv.URL})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * fetchTimeout):
+		t.Fatal("the key fetch has no timeout")
+	}
+}
+
 func TestVerify_ConcurrentFirstUseDiscoversOnce(t *testing.T) {
 	tp := newTestProvider(t)
 	defer tp.close()
