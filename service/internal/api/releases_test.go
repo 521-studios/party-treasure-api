@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -337,6 +338,34 @@ func TestGetTreasure_MasksForPlayerNotGM(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &gv)
 	if gv.Items[0].Name != "Flaming Longsword" || gv.Items[0].Ref.GameID != "Weapons:flaming" {
 		t.Fatalf("GM view was masked: %+v", gv.Items[0])
+	}
+}
+
+// quck: entry ids survive release and read at every level, are hidden with a masked
+// item, and are enough to name content.
+func TestRelease_KeepsEntryIDs(t *testing.T) {
+	mem := newMem()
+	gm := newHandlerMem(t, true, 0, mem)
+	player := newHandlerMem(t, false, 0, mem)
+	refs := []string{
+		`{"entry_id":"e1","game_id":"g1","version":"1.4"}`,
+		`{"base":{"entry_id":"e2","game_id":"g2"},"modifications":[{"effect_entry_id":"e3","effect_game_id":"g3"}],"json":{"name":"x"}}`,
+		`{"entry_id":"e4"}`,
+	}
+	for i, ref := range refs {
+		body := fmt.Sprintf(`{"client_ulid":"E%d","items":[{"ref":%s,"name":"x","qty":1,"masked":true}]}`, i, ref)
+		if rec := do(t, partyRoutes(gm), http.MethodPost, relPath, body); rec.Code != http.StatusCreated {
+			t.Fatalf("release %s = %d; body=%s", ref, rec.Code, rec.Body)
+		}
+	}
+	got := do(t, partyRoutes(gm), http.MethodGet, treasurePath, "").Body.String()
+	for _, ref := range refs {
+		if !strings.Contains(got, `"ref":`+ref) {
+			t.Errorf("GM view lost %s: %s", ref, got)
+		}
+	}
+	if got := do(t, partyRoutes(player), http.MethodGet, treasurePath, "").Body.String(); strings.Contains(got, "entry_id") {
+		t.Errorf("masked item shows an entry id: %s", got)
 	}
 }
 
