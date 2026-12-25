@@ -398,24 +398,63 @@ func TestMiddleware_KeyFetchRefused(t *testing.T) {
 // A provider that accepts the connection and never answers. The caller's ctx has
 // no deadline here, as in the cache's background refresh, so only the client's
 // own timeout can end the fetch.
-func TestNewVerifier_HungProviderTimesOut(t *testing.T) {
-	stall := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stall }))
-	defer srv.Close()
-	defer close(stall)
+func TestHungProvider_FetchTimesOut(t *testing.T) {
+	t.Parallel()
+	srv := hungProvider(t, 0)
+	v, err := NewVerifier(context.Background(), Config{Issuer: srv.URL, JWKSURL: srv.URL + "/keys"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := NewVerifier(context.Background(), Config{Issuer: srv.URL, JWKSURL: srv.URL})
+		_, err := v.cache.Refresh(context.Background(), srv.URL+"/keys")
 		done <- err
 	}()
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
+		if err == nil {
+			t.Fatal("got keys from a hung provider")
 		}
 	case <-time.After(2 * fetchTimeout):
 		t.Fatal("the key fetch has no timeout")
 	}
+}
+
+// fk0w: discovery and the key fetch share one startup limit, as Lambda gives the
+// whole init 10 s. A hung provider still isn't a startup error.
+func TestNewVerifier_HungProviderDoesNotHoldStartup(t *testing.T) {
+	t.Parallel()
+	for name, discovery := range map[string]time.Duration{
+		"discovery hangs":           0,
+		"slow discovery, keys hang": startupTimeout * 3 / 4,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := hungProvider(t, discovery)
+			start := time.Now()
+			if _, err := NewVerifier(context.Background(), Config{Issuer: srv.URL}); err != nil {
+				t.Fatal(err)
+			}
+			if d := time.Since(start); d > startupTimeout+500*time.Millisecond {
+				t.Errorf("startup took %v, want at most %v", d, startupTimeout)
+			}
+		})
+	}
+}
+
+// hungProvider never answers, except for discovery after the given delay (0 = never).
+func hungProvider(t *testing.T, discovery time.Duration) *httptest.Server {
+	stall := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if discovery > 0 && strings.HasSuffix(r.URL.Path, "/openid-configuration") {
+			time.Sleep(discovery)
+			_ = json.NewEncoder(w).Encode(map[string]string{"jwks_uri": "http://" + r.Host + "/keys"})
+			return
+		}
+		<-stall
+	}))
+	t.Cleanup(func() { close(stall); srv.Close() })
+	return srv
 }
 
 func TestVerify_ConcurrentFirstUseDiscoversOnce(t *testing.T) {
