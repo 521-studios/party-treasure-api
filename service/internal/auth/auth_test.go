@@ -33,6 +33,7 @@ type testProvider struct {
 	down        atomic.Bool   // discovery 503s while set
 	stall       chan struct{} // if non-nil, discovery blocks until closed
 	discoveries atomic.Int32  // discovery requests served
+	refuseKeys  atomic.Int32  // this many key requests get a 429
 
 	padDiscovery, padJWKS bool // pad that body past maxBody (set before first fetch)
 }
@@ -81,6 +82,10 @@ func newTestProvider(t *testing.T) *testProvider {
 		_, _ = w.Write(padJSON(body, tp.padDiscovery))
 	})
 	mux.HandleFunc("/oauth/discovery/keys", func(w http.ResponseWriter, r *http.Request) {
+		if tp.refuseKeys.Add(-1) >= 0 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
 		body, _ := json.Marshal(pubSet)
 		_, _ = w.Write(padJSON(body, tp.padJWKS))
 	})
@@ -353,6 +358,40 @@ func TestNewVerifier_RecoversAfterStartupDiscoveryDown(t *testing.T) {
 	}
 	if got.Subject() != "42" {
 		t.Fatalf("subject = %q, want 42", got.Subject())
+	}
+}
+
+// jwje: one refused key fetch at startup used to 401 every request after it.
+func TestMiddleware_KeyFetchRefused(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		refuse int32
+		want   int
+		body   string
+	}{
+		{"at startup and once more", 2, http.StatusOK, ""},
+		{"every time", 1000, http.StatusServiceUnavailable, "temporarily_unavailable"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tp := newTestProvider(t)
+			defer tp.close()
+			tp.refuseKeys.Store(c.refuse)
+			h := tp.verifier(t).Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set("X-Access-Token", tp.mint(t, nil))
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != c.want || !strings.Contains(rec.Body.String(), c.body) {
+				t.Fatalf("got %d %s, want %d %q", rec.Code, rec.Body, c.want, c.body)
+			}
+			// Once it has keys it keeps them.
+			tp.refuseKeys.Store(1000)
+			rec = httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != c.want {
+				t.Fatalf("second request: got %d, want %d", rec.Code, c.want)
+			}
+		})
 	}
 }
 

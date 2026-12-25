@@ -53,7 +53,7 @@ type Config struct {
 // via OIDC discovery and may be empty until the first authed request if the
 // provider was unreachable at startup (see NewVerifier).
 //
-// sem is a 1-slot channel: holding the slot is what owns jwksURL. A channel, not
+// sem is a 1-slot channel: holding the slot is what owns jwksURL and interim. A channel, not
 // a Mutex, so a request queued behind a slow discovery gives up on its OWN ctx
 // rather than waiting out the holder's fetch (and sync.Once can't retry).
 type Verifier struct {
@@ -64,6 +64,7 @@ type Verifier struct {
 	cache      *jwk.Cache
 	sem        chan struct{}
 	jwksURL    string
+	interim    jwk.Set // held by sem; used while cache is empty (fetchKeys)
 }
 
 // NewVerifier returns a Verifier for the issuer. With Config.JWKSURL set it
@@ -110,7 +111,7 @@ func NewVerifier(ctx context.Context, cfg Config) (*Verifier, error) {
 
 	// Best-effort warm when the jwks url is known, so a healthy boot serves the
 	// first authed request without a fetch stall. A blip is fine — the first
-	// authed request triggers the fetch; a persistent failure is a 401 there.
+	// authed request triggers the fetch; a persistent failure is a 503 there.
 	if jwksURL != "" {
 		if _, err := v.cache.Refresh(ctx, jwksURL); err != nil {
 			slog.Warn("auth: initial JWKS fetch failed; will retry on first request",
@@ -216,19 +217,80 @@ func discoverJWKS(ctx context.Context, client *http.Client, issuer string) (stri
 	return doc.JWKSURI, nil
 }
 
+// errNoKeys: the provider's keys can't be had, so the token was never judged.
+var errNoKeys = errors.New("auth: jwks unavailable")
+
+// keys returns the provider's keys. It retries for about a second, because the
+// auth service answers a burst with 429 (jwje). A provider that hangs gets 5 s in
+// all, so the caller still has time to answer before the Lambda's timeout.
+func (v *Verifier) keys(ctx context.Context) (jwk.Set, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for wait := 100 * time.Millisecond; ; wait *= 3 {
+		set, err := v.fetchKeys(ctx)
+		if err == nil || wait > time.Second {
+			return set, err
+		}
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return nil, err
+		}
+	}
+}
+
+func (v *Verifier) fetchKeys(ctx context.Context) (jwk.Set, error) {
+	jwksURL, err := v.resolve(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if set, err := v.cache.Get(ctx, jwksURL); err == nil {
+		return set, nil
+	}
+	// Get never fetches again after a failed first fetch; it stays empty until the
+	// background refresh, at least 15 minutes later. Fetch our own set to use until
+	// then. Not cache.Refresh: each failed one adds another background refresh for good.
+	select {
+	case v.sem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-v.sem }()
+	if v.interim == nil {
+		set, err := fetchJWKS(ctx, v.httpClient, jwksURL)
+		if err != nil {
+			return nil, err
+		}
+		v.interim = set
+	}
+	return v.interim, nil
+}
+
+func fetchJWKS(ctx context.Context, client *http.Client, url string) (jwk.Set, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("auth: jwks %s: %w", url, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("auth: jwks %s: status %d", url, resp.StatusCode)
+	}
+	return jwk.ParseReader(resp.Body)
+}
+
 // Verify parses and validates a raw bearer token, enforcing signature (against
 // the current JWKS), issuer, expiry, and — when configured — audience: the SPA's
 // Audience or the APIAudience.
 func (v *Verifier) Verify(ctx context.Context, raw string) (jwt.Token, error) {
-	// Resolve the jwks url on first use if startup discovery was deferred (the
-	// provider was down at boot); a persistent failure surfaces here as a 401.
-	jwksURL, err := v.resolve(ctx)
+	set, err := v.keys(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("auth: jwks unavailable: %w", err)
-	}
-	set, err := v.cache.Get(ctx, jwksURL)
-	if err != nil {
-		return nil, fmt.Errorf("auth: jwks unavailable: %w", err)
+		return nil, fmt.Errorf("%w: %w", errNoKeys, err)
 	}
 	opts := []jwt.ParseOption{
 		jwt.WithKeySet(set),
@@ -299,7 +361,7 @@ func scopeFor(method string) []string {
 
 // Middleware requires a valid bearer token on every wrapped request and stashes
 // the verified subject + token on the request context. It fails closed: any
-// missing/invalid token is a 401.
+// missing/invalid token is a 401, and a 503 if the provider's keys can't be had.
 func (v *Verifier) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw := bearerToken(r)
@@ -310,7 +372,7 @@ func (v *Verifier) Middleware(next http.Handler) http.Handler {
 		tok, err := v.Verify(r.Context(), raw)
 		if err != nil {
 			slog.Warn("auth: token rejected", "err", err)
-			writeUnauthorized(w, "invalid token")
+			writeRejected(w, err, "invalid token")
 			return
 		}
 		if v.isAPIToken(tok) {
@@ -351,6 +413,16 @@ func bearerToken(r *http.Request) string {
 		return t
 	}
 	return ""
+}
+
+// writeRejected answers a token that failed verify: a 401, or a 503 when there
+// were no keys to judge it by, as signing in again wouldn't help.
+func writeRejected(w http.ResponseWriter, err error, msg string) {
+	if errors.Is(err, errNoKeys) {
+		writeAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "couldn't check your sign-in; try again in a moment", "")
+		return
+	}
+	writeUnauthorized(w, msg)
 }
 
 func writeUnauthorized(w http.ResponseWriter, msg string) {

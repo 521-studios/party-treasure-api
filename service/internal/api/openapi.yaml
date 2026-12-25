@@ -19,7 +19,9 @@ info:
       scope is a 403 whose body is an `AuthError` with `error: insufficient_scope`
       and the needed `scope`; a missing or invalid token is a 401 with
       `error: invalid_token`. Read the body: `WWW-Authenticate` is sent too, but
-      may arrive renamed as `x-amzn-remapped-www-authenticate`.
+      may arrive renamed as `x-amzn-remapped-www-authenticate`. If the issuer can't
+      be reached to check a token, the answer is a 503 with `error`
+      `temporarily_unavailable`: keep the token and try again.
 
     A scope never grants more than the user has: the role checks (GM of the
     Let's Roll game, member of it, or the player of a character) apply to both kinds.
@@ -811,7 +813,7 @@ components:
       description: An auth failure (RFC 6750 codes). The body is the contract; the WWW-Authenticate header may be renamed in transit.
       required: [error, error_description]
       properties:
-        error: { type: string, enum: [invalid_token, insufficient_scope] }
+        error: { type: string, enum: [invalid_token, insufficient_scope, temporarily_unavailable], description: "an RFC 6750 error code, or temporarily_unavailable on a 503" }
         error_description: { type: string, description: Human-readable. }
         scope: { type: string, description: The scope needed. Only on insufficient_scope. }
     Name: { type: string, minLength: 1, maxLength: 100, description: "Trimmed; 1–100 characters" }
