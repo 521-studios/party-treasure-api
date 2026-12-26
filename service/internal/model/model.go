@@ -18,10 +18,13 @@ import (
 // ContentRef references an item in one of three shapes (identical to
 // encounter-builder-api's — copied verbatim so a released treasure ref round-trips
 // across the two services):
-//   - pristine:  {game_id, version?}
-//   - derived:   {base:{game_id,version?}, modifications:[…], json:{…resolved}}
+//   - pristine:  {entry_id?, game_id, version?}
+//   - derived:   {base:{entry_id?,game_id,version?}, modifications:[…], json:{…resolved}}
 //   - custom:    {json:{…}}
 type ContentRef struct {
+	// EntryID is the entry's permanent id; two entries can share a GameID (quck).
+	// Older refs have none.
+	EntryID       string            `json:"entry_id,omitempty"`
 	GameID        string            `json:"game_id,omitempty"`
 	Version       string            `json:"version,omitempty"`
 	Base          *ContentRef       `json:"base,omitempty"`
@@ -32,11 +35,11 @@ type ContentRef struct {
 	PriceCp *int `json:"price_cp,omitempty"`
 }
 
-// isEmpty reports whether a ref names nothing — no pristine game_id, no custom
+// isEmpty reports whether a ref names nothing — no pristine entry_id or game_id, no custom
 // json, and no derived base that itself references content. Recurses through base.
 func (r ContentRef) isEmpty() bool {
 	baseEmpty := r.Base == nil || r.Base.isEmpty()
-	return r.GameID == "" && baseEmpty && len(r.Modifications) == 0 && len(r.JSON) == 0
+	return r.EntryID == "" && r.GameID == "" && baseEmpty && len(r.Modifications) == 0 && len(r.JSON) == 0
 }
 
 // SaleClass governs an item's sale value: pure treasure (coins, gems, art) sells
@@ -616,7 +619,7 @@ func (in *ReleaseInput) Validate() error {
 	}
 	for i := range in.Items {
 		if in.Items[i].Ref.isEmpty() {
-			return fmt.Errorf("item[%d]: ref must reference content (game_id, base, or json)", i)
+			return fmt.Errorf("item[%d]: ref must reference content (entry_id, game_id, base, or json)", i)
 		}
 		if in.Items[i].Qty < 1 {
 			return fmt.Errorf("item[%d]: qty must be >= 1", i)

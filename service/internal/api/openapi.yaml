@@ -878,9 +878,11 @@ components:
     ContentRef:
       type: object
       description: |
-        Which catalog entry an item is (pfsrd2 `game_id` + schema `version`), or a
-        custom item's own JSON. Stored and returned as given.
+        Which catalog entry an item is (pfsrd2 `entry_id` and `game_id` + schema
+        `version`), or a custom item's own JSON. Stored and returned as given. Send both
+        ids; read `entry_id` first, since two entries can share a `game_id`.
       properties:
+        entry_id: { type: string, description: "The entry's permanent id. Absent on older refs." }
         game_id: { type: string }
         version: { type: string }
         base: { $ref: "#/components/schemas/ContentRef" }
@@ -893,7 +895,7 @@ components:
       properties:
         ref:
           $ref: "#/components/schemas/ContentRef"
-          description: Must name content (a `game_id`, a `base` or custom `json`); an empty ref is a 400.
+          description: Must name content (an `entry_id`, a `game_id`, a `base` or custom `json`); an empty ref is a 400.
         variant: { type: string, description: "The chosen stat-block variant, by name; empty is the base item" }
         name: { type: string }
         qty: { type: integer, minimum: 1 }
