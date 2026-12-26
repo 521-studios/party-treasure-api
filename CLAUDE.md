@@ -10,6 +10,7 @@ party-treasure-api/
 ├── service/                  # Go module (root at service/)
 │   ├── cmd/lambda/           # Lambda entrypoint (chi via API-GW-v2 proxy; PURGE_JOB=1: the purge)
 │   ├── cmd/local/            # local net/http server (:8092)
+│   ├── cmd/backfill/         # one-off: entry_id beside stored game_ids (quck.6.2); dry run unless -write
 │   └── internal/
 │       ├── api/              # NewRouter + handlers (routes under /api/party)
 │       ├── auth/             # OIDC bearer-token verification (JWKS)
