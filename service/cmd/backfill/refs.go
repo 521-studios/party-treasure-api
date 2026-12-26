@@ -162,7 +162,6 @@ func (r *result) fillObject(obj map[string]any, path, kind string, answers map[s
 	}
 }
 
-// fillID puts the entry id beside obj[key] when key names a game_id.
 func (r *result) fillID(obj map[string]any, key, gameID, path, kind string, answers map[string]answer) {
 	prefix, ok := strings.CutSuffix(key, "game_id")
 	if !ok || gameID == "" || (prefix != "" && !strings.HasSuffix(prefix, "_")) {

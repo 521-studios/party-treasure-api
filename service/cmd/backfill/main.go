@@ -84,7 +84,6 @@ type itemStore interface {
 
 type resolveFunc func(ctx context.Context, gameIDs []string) (map[string]answer, error)
 
-// tally is what a run found and did, for the summary.
 type tally struct {
 	had, fillable, written, changed, deleted, failed int
 	left                                             map[string]int // ids left alone, by reason

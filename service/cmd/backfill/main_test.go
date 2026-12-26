@@ -42,6 +42,7 @@ func TestFillRef(t *testing.T) {
 		"twins": several(candidate{"E-w1", "weapons", "Z"}, candidate{"E-w2", "weapons", "Z"}),
 		"gone":  {Gone: true},
 		"mixed": several(candidate{"E-w3", "weapons", "M"}, candidate{"E-sh", "shields", "M"}),
+		"trio":  several(candidate{"E-e5", "equipment", "R"}, candidate{"E-w5", "weapons", "R"}, candidate{"E-a5", "armor", "R"}),
 		"swap":  several(candidate{"E-w4", "weapons", "S"}, candidate{"E-e4", "equipment", "S"}),
 		"plate": several(candidate{"E-ar", "armor", "P"}, candidate{"E-s5", "spells", "P"}),
 		"tower": several(candidate{"E-s6", "spells", "T"}, candidate{"E-s7", "shields", "T"}),
@@ -59,6 +60,7 @@ func TestFillRef(t *testing.T) {
 		"two weapons":      {`{"game_id":"twins"}`, `{"game_id":"twins"}`, 0, 0, "ref.game_id:ambiguous"},
 		"weapon first":     {`{"game_id":"swap"}`, `{"entry_id":"E-w4","game_id":"swap"}`, 0, 1, ""},
 		"weapon+shield":    {`{"game_id":"mixed"}`, `{"game_id":"mixed"}`, 0, 0, "ref.game_id:ambiguous"},
+		"three items":      {`{"game_id":"trio"}`, `{"game_id":"trio"}`, 0, 0, "ref.game_id:ambiguous"},
 		"armor":            {`{"game_id":"plate"}`, `{"entry_id":"E-ar","game_id":"plate"}`, 0, 1, ""},
 		"shield":           {`{"game_id":"tower"}`, `{"entry_id":"E-s7","game_id":"tower"}`, 0, 1, ""},
 		"gone":             {`{"game_id":"gone"}`, `{"game_id":"gone"}`, 0, 0, "ref.game_id:the entry is gone"},
@@ -72,6 +74,17 @@ func TestFillRef(t *testing.T) {
 			`{"base":{"entry_id":"b"},"modifications":[{"effect_game_id":"feat"},{"effect_game_id":"both"},{"effect_game_id":"spell"}]}`,
 			`{"base":{"entry_id":"b"},"modifications":[{"effect_entry_id":"E-s2","effect_game_id":"feat"},{"effect_entry_id":"E-wp","effect_game_id":"both"},{"effect_game_id":"spell"}]}`,
 			1, 2, "ref.modifications[2].effect_game_id:ambiguous"},
+		"an effect that several items fit is not guessed": {
+			`{"modifications":[{"effect_game_id":"mixed"},{"effect_game_id":"trio"}]}`, `{"modifications":[{"effect_game_id":"mixed"},{"effect_game_id":"trio"}]}`,
+			0, 0, "ref.modifications[0].effect_game_id:ambiguous,ref.modifications[1].effect_game_id:ambiguous"},
+		"only an effect's own id is taken as an item or spell": {
+			`{"modifications":[{"kind":"item_effect","params":{"replacement_game_id":"feat"}},{"kind":"note","params":{"game_id":"feat"}}]}`,
+			`{"modifications":[{"kind":"item_effect","params":{"replacement_game_id":"feat"}},{"kind":"note","params":{"game_id":"feat"}}]}`,
+			0, 0, "ref.modifications[0].params.replacement_game_id:ambiguous,ref.modifications[1].params.game_id:ambiguous"},
+		"listed in key order": {
+			`{"modifications":[{"a_game_id":"nope","b_game_id":"nope","c_game_id":"nope","d_game_id":"nope","e_game_id":"nope"}]}`,
+			`{"modifications":[{"a_game_id":"nope","b_game_id":"nope","c_game_id":"nope","d_game_id":"nope","e_game_id":"nope"}]}`,
+			0, 0, "ref.modifications[0].a_game_id:no match,ref.modifications[0].b_game_id:no match,ref.modifications[0].c_game_id:no match,ref.modifications[0].d_game_id:no match,ref.modifications[0].e_game_id:no match"},
 		"not ids": {`{"modifications":[{"endgame_id":"sword","game_id":""}]}`, `{"modifications":[{"endgame_id":"sword","game_id":""}]}`, 0, 0, ""},
 		"a modification that doesn't say its type is only filled by a sole match": {
 			`{"base":{"entry_id":"b","game_id":"sword"},"modifications":[{"replacement_game_id":"other"},{"kind":"note","params":[{"game_id":"spell"}]},{"effect_entry_id":"k","effect_game_id":"rune","json":{"game_id":"sword"}}]}`,
@@ -104,6 +117,18 @@ func TestFillRef(t *testing.T) {
 	}
 }
 
+func TestFillRefModifications(t *testing.T) {
+	raw := `{ "z": 1, "a": 2 }`
+	got, _, err := fillRef(model.ContentRef{Modifications: []json.RawMessage{json.RawMessage(raw)}}, nil)
+	if err != nil || string(got.Modifications[0]) != raw {
+		t.Errorf("nothing to fill, but it became %s, err %v", got.Modifications[0], err)
+	}
+	bad := model.ContentRef{Base: &model.ContentRef{Modifications: []json.RawMessage{json.RawMessage(`{`)}}}
+	if _, _, err := fillRef(bad, nil); err == nil || !strings.Contains(err.Error(), "ref.base.modifications[0]") {
+		t.Errorf("an unreadable modification: err = %v", err)
+	}
+}
+
 type fakeStore struct {
 	items map[string]model.Item
 	errs  map[string]error
@@ -112,10 +137,10 @@ type fakeStore struct {
 
 func (f *fakeStore) UpdateItem(_ context.Context, _, id string, apply func(model.Item) (model.Item, error)) (model.Item, error) {
 	f.calls++
-	if err := f.errs[id]; err != nil {
-		return model.Item{}, err
-	}
 	it, err := apply(f.items[id])
+	if f.errs[id] != nil { // like the real store, a save fails after apply has run
+		return model.Item{}, f.errs[id]
+	}
 	if err == nil {
 		f.items[id] = it
 	}
@@ -194,7 +219,9 @@ func TestRun(t *testing.T) {
 		says    string
 		wantErr bool
 	}{
-		"edited while saving": {store.ErrConflict, "1 changed while saving", true},
+		"edited while saving": {store.ErrConflict, "CHANGED party P item a: edited while saving; run again", true},
+		"changed count":       {store.ErrConflict, "1 changed while saving, 0 deleted since the scan, 0 failed", true},
+		"failed count":        {errors.New("throttled"), "0 changed while saving, 0 deleted since the scan, 1 failed", true},
 		"deleted since":       {store.ErrNotFound, "1 deleted since the scan", false},
 		"save failed":         {errors.New("throttled"), "FAILED party P item a: throttled", true},
 	} {
@@ -259,7 +286,7 @@ func TestResolve(t *testing.T) {
 	}
 	for name, bad := range map[string]func([]answer) (int, []answer){
 		"status":    func(a []answer) (int, []answer) { return 503, a },
-		"too few":   func(a []answer) (int, []answer) { return 200, a[1:] },
+		"too few":   func(a []answer) (int, []answer) { return 200, a[:1] },
 		"reordered": func(a []answer) (int, []answer) { a[0], a[1] = a[1], a[0]; return 200, a },
 	} {
 		reply = bad
