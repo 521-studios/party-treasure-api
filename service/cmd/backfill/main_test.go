@@ -41,6 +41,10 @@ func TestFillRef(t *testing.T) {
 		"feat":  several(candidate{"E-ft", "feats", "Y"}, candidate{"E-s2", "spells", "Y"}),
 		"twins": several(candidate{"E-w1", "weapons", "Z"}, candidate{"E-w2", "weapons", "Z"}),
 		"gone":  {Gone: true},
+		"mixed": several(candidate{"E-w3", "weapons", "M"}, candidate{"E-sh", "shields", "M"}),
+		"swap":  several(candidate{"E-w4", "weapons", "S"}, candidate{"E-e4", "equipment", "S"}),
+		"plate": several(candidate{"E-ar", "armor", "P"}, candidate{"E-s5", "spells", "P"}),
+		"tower": several(candidate{"E-s6", "spells", "T"}, candidate{"E-s7", "shields", "T"}),
 	}
 	for name, tc := range map[string]struct {
 		in, want    string
@@ -53,13 +57,22 @@ func TestFillRef(t *testing.T) {
 		"item, not spell":  {`{"game_id":"spell"}`, `{"entry_id":"E-it","game_id":"spell"}`, 0, 1, ""},
 		"no item fits":     {`{"game_id":"feat"}`, `{"game_id":"feat"}`, 0, 0, "ref.game_id:ambiguous"},
 		"two weapons":      {`{"game_id":"twins"}`, `{"game_id":"twins"}`, 0, 0, "ref.game_id:ambiguous"},
+		"weapon first":     {`{"game_id":"swap"}`, `{"entry_id":"E-w4","game_id":"swap"}`, 0, 1, ""},
+		"weapon+shield":    {`{"game_id":"mixed"}`, `{"game_id":"mixed"}`, 0, 0, "ref.game_id:ambiguous"},
+		"armor":            {`{"game_id":"plate"}`, `{"entry_id":"E-ar","game_id":"plate"}`, 0, 1, ""},
+		"shield":           {`{"game_id":"tower"}`, `{"entry_id":"E-s7","game_id":"tower"}`, 0, 1, ""},
 		"gone":             {`{"game_id":"gone"}`, `{"game_id":"gone"}`, 0, 0, "ref.game_id:the entry is gone"},
 		"unknown":          {`{"game_id":"nope"}`, `{"game_id":"nope"}`, 0, 0, "ref.game_id:no match"},
 		"custom":           {`{"json":{"game_id":"sword"}}`, `{"json":{"game_id":"sword"}}`, 0, 0, ""},
 		"derived: base and both modification forms, not the snapshot": {
-			`{"base":{"game_id":"sword"},"modifications":[{"effect_game_id":"rune","grade":2,"n":12345678901234567890},{"kind":"item_effect","params":{"game_id":"spell"}}],"json":{"game_id":"sword"}}`,
-			`{"base":{"entry_id":"E-sword","game_id":"sword"},"modifications":[{"effect_entry_id":"E-rune","effect_game_id":"rune","grade":2,"n":12345678901234567890},{"kind":"item_effect","params":{"entry_id":"E-it","game_id":"spell"}}],"json":{"game_id":"sword"}}`,
+			`{"base":{"game_id":"sword"},"modifications":[{"effect_game_id":"rune","grade":2,"n":12345678901234567890},{"kind":"item_effect","params":{"game_id":"both"}}],"json":{"game_id":"sword"}}`,
+			`{"base":{"entry_id":"E-sword","game_id":"sword"},"modifications":[{"effect_entry_id":"E-rune","effect_game_id":"rune","grade":2,"n":12345678901234567890},{"kind":"item_effect","params":{"entry_id":"E-wp","game_id":"both"}}],"json":{"game_id":"sword"}}`,
 			0, 3, ""},
+		"an effect can be a scroll's spell; spell or item is not guessed": {
+			`{"base":{"entry_id":"b"},"modifications":[{"effect_game_id":"feat"},{"effect_game_id":"both"},{"effect_game_id":"spell"}]}`,
+			`{"base":{"entry_id":"b"},"modifications":[{"effect_entry_id":"E-s2","effect_game_id":"feat"},{"effect_entry_id":"E-wp","effect_game_id":"both"},{"effect_game_id":"spell"}]}`,
+			1, 2, "ref.modifications[2].effect_game_id:ambiguous"},
+		"not ids": {`{"modifications":[{"endgame_id":"sword","game_id":""}]}`, `{"modifications":[{"endgame_id":"sword","game_id":""}]}`, 0, 0, ""},
 		"a modification that doesn't say its type is only filled by a sole match": {
 			`{"base":{"entry_id":"b","game_id":"sword"},"modifications":[{"replacement_game_id":"other"},{"kind":"note","params":[{"game_id":"spell"}]},{"effect_entry_id":"k","effect_game_id":"rune","json":{"game_id":"sword"}}]}`,
 			`{"base":{"entry_id":"b","game_id":"sword"},"modifications":[{"replacement_entry_id":"E-other","replacement_game_id":"other"},{"kind":"note","params":[{"game_id":"spell"}]},{"effect_entry_id":"k","effect_game_id":"rune","json":{"game_id":"sword"}}]}`,
@@ -91,7 +104,6 @@ func TestFillRef(t *testing.T) {
 	}
 }
 
-// fakeStore holds items by id; errs makes a save fail.
 type fakeStore struct {
 	items map[string]model.Item
 	errs  map[string]error
@@ -112,21 +124,30 @@ func (f *fakeStore) UpdateItem(_ context.Context, _, id string, apply func(model
 
 func TestRun(t *testing.T) {
 	pristine := model.Item{Name: "Longsword", Ref: model.ContentRef{GameID: "sword"}}
-	edited := pristine
-	edited.Owner = "CHARACTER#1" // changed after the scan
+	// As stored now, changed since the scan: a new owner, and the ref wrapped by a rune.
+	edited := model.Item{Name: "Longsword", Owner: "CHARACTER#1", Ref: model.ContentRef{
+		Base:          &model.ContentRef{GameID: "sword"},
+		Modifications: []json.RawMessage{json.RawMessage(`{"effect_game_id":"sword"}`)},
+	}}
 	setup := func() ([]row, *fakeStore) {
-		return []row{
+		rows := []row{
 			{partyID: "P", itemID: "a", item: pristine},
 			{partyID: "P", itemID: "b", item: model.Item{Name: "Odd", Ref: model.ContentRef{GameID: "feat"}}},
-		}, &fakeStore{errs: map[string]error{}, items: map[string]model.Item{
-			"a": edited, "b": {Ref: model.ContentRef{GameID: "feat"}},
-		}}
+			{partyID: "P", itemID: "c", item: model.Item{Name: "Done", Ref: model.ContentRef{EntryID: "E", GameID: "sword"}}},
+			{partyID: "P", itemID: "d", item: model.Item{Name: "Old", Ref: model.ContentRef{GameID: "gone"}}},
+			{partyID: "P", itemID: "e", item: model.Item{Name: "Odd 2", Ref: model.ContentRef{GameID: "feat"}}},
+		}
+		items := map[string]model.Item{"a": edited}
+		for _, r := range rows[1:] {
+			items[r.itemID] = r.item
+		}
+		return rows, &fakeStore{errs: map[string]error{}, items: items}
 	}
 	resolve := func(_ context.Context, ids []string) (map[string]answer, error) {
-		if strings.Join(ids, ",") != "sword,feat" {
+		if strings.Join(ids, ",") != "sword,feat,gone" {
 			t.Errorf("resolved %v", ids)
 		}
-		return map[string]answer{"sword": one("E"), "feat": several(candidate{"E1", "feats", "Y"}, candidate{"E2", "spells", "Y"})}, nil
+		return map[string]answer{"sword": one("E"), "gone": {Gone: true}, "feat": several(candidate{"E1", "feats", "Y"}, candidate{"E2", "spells", "Y"})}, nil
 	}
 	ctx := context.Background()
 
@@ -141,7 +162,7 @@ func TestRun(t *testing.T) {
 		}
 		for _, want := range []string{
 			`LEFT party P item b "Odd" ref.game_id feat: ambiguous; feats "Y" E1; spells "Y" E2`,
-			"0 already done, 1 resolve to one entry, 0 written", "1 ambiguous, 0 gone, 0 no match",
+			"5 items, 3 distinct", "1 already done, 1 resolve to one entry, 0 written", "2 ambiguous, 1 gone, 0 no match",
 		} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("missing %q in\n%s", want, out.String())
@@ -154,13 +175,17 @@ func TestRun(t *testing.T) {
 		if err := run(ctx, &out, rows, resolve, st, true); err != nil {
 			t.Fatal(err)
 		}
-		if a := st.items["a"]; a.Ref.EntryID != "E" || a.Owner != "CHARACTER#1" {
-			t.Errorf("item a = %+v", a)
+		a, _ := json.Marshal(st.items["a"].Ref)
+		if want := `{"base":{"entry_id":"E","game_id":"sword"},"modifications":[{"effect_entry_id":"E","effect_game_id":"sword"}]}`; string(a) != want {
+			t.Errorf("item a's ref = %s", a)
+		}
+		if st.items["a"].Owner != "CHARACTER#1" {
+			t.Error("the new owner was overwritten")
 		}
 		if st.calls != 1 || st.items["b"].Ref.EntryID != "" {
 			t.Errorf("%d saves, item b = %+v", st.calls, st.items["b"])
 		}
-		if !strings.Contains(out.String(), "1 written") {
+		if !strings.Contains(out.String(), "1 resolve to one entry, 2 written") {
 			t.Error(out.String())
 		}
 	})
@@ -192,7 +217,7 @@ func TestRun(t *testing.T) {
 		if err := run(ctx, &out, rows, resolve, st, true); err == nil {
 			t.Error("no error")
 		}
-		if st.items["a"].Ref.EntryID != "E" || !strings.Contains(out.String(), "FAILED party P item x: bad") {
+		if st.items["a"].Ref.Base.EntryID != "E" || !strings.Contains(out.String(), "FAILED party P item x: bad") {
 			t.Error(out.String())
 		}
 	})
@@ -246,11 +271,17 @@ func TestResolve(t *testing.T) {
 
 type fakeScan struct {
 	pages [][]map[string]types.AttributeValue
+	in    *dynamodb.ScanInput
+	err   error // on the second page
 }
 
 func (f *fakeScan) Scan(_ context.Context, in *dynamodb.ScanInput, _ ...func(*dynamodb.Options)) (*dynamodb.ScanOutput, error) {
+	f.in = in
 	n := 0
 	if in.ExclusiveStartKey != nil {
+		if f.err != nil {
+			return nil, f.err
+		}
 		n = 1
 	}
 	out := &dynamodb.ScanOutput{Items: f.pages[n]}
@@ -268,9 +299,10 @@ func TestScanItems(t *testing.T) {
 			"payload": &types.AttributeValueMemberS{Value: payload},
 		}
 	}
-	rows, err := scanItems(context.Background(), &fakeScan{pages: [][]map[string]types.AttributeValue{
+	db := &fakeScan{pages: [][]map[string]types.AttributeValue{
 		{av("a", `{"name":"Sword","ref":{"game_id":"g"}}`)}, {av("b", `{`)},
-	}}, "t")
+	}}
+	rows, err := scanItems(context.Background(), db, "t")
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("%d rows, err %v", len(rows), err)
 	}
@@ -279,5 +311,32 @@ func TestScanItems(t *testing.T) {
 	}
 	if rows[1].itemID != "b" || rows[1].err == nil {
 		t.Errorf("row 1 = %+v", rows[1])
+	}
+	if got := fmt.Sprintf("%s|%s|%s|%s", *db.in.TableName, *db.in.FilterExpression,
+		str(db.in.ExpressionAttributeValues[":pk"]), str(db.in.ExpressionAttributeValues[":sk"])); got != "t|begins_with(pk, :pk) AND begins_with(sk, :sk)|PARTY#|ITEM#" {
+		t.Errorf("scanned %s", got)
+	}
+	db.err = errors.New("throttled")
+	if _, err := scanItems(context.Background(), db, "t"); !errors.Is(err, db.err) {
+		t.Errorf("a failed page: err = %v", err)
+	}
+}
+
+func TestParseArgs(t *testing.T) {
+	if env, write, err := parseArgs([]string{"-env", "staging"}); env != "staging" || write || err != nil {
+		t.Errorf("default: %s %v %v", env, write, err)
+	}
+	if env, write, err := parseArgs([]string{"-env", "production", "-write"}); env != "production" || !write || err != nil {
+		t.Errorf("write: %s %v %v", env, write, err)
+	}
+	for _, args := range [][]string{nil, {"-env", "prod"}, {"-env", "staging", "-wirte"}} {
+		if _, _, err := parseArgs(args); err == nil {
+			t.Errorf("%v: no error", args)
+		}
+	}
+	for env, host := range map[string]string{"staging": "party-treasure.staging.521studios.com", "production": "party-treasure.521studios.com"} {
+		if got := resolveURLs[env]; got != "https://"+host+"/api/pfsrd2/resolve" {
+			t.Errorf("%s resolves at %s", env, got)
+		}
 	}
 }

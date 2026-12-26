@@ -17,7 +17,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
-// row is one stored item, or why it couldn't be read.
 type row struct {
 	partyID, itemID string
 	item            model.Item
@@ -51,7 +50,6 @@ func scanItems(ctx context.Context, db dynamodb.ScanAPIClient, table string) ([]
 	return rows, nil
 }
 
-// str is a string attribute's value, or "" when it's missing or another type.
 func str(av types.AttributeValue) string {
 	if s, ok := av.(*types.AttributeValueMemberS); ok {
 		return s.Value

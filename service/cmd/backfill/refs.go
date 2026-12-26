@@ -4,15 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/521studios/party-treasure-api/internal/model"
 )
 
-// Why an id was left alone.
 const (
 	ambiguous = "ambiguous"
 	entryGone = "the entry is gone"
@@ -21,6 +20,10 @@ const (
 
 // itemTypes are the entry types a treasure line can hold (Add treasure's list).
 var itemTypes = []string{"equipment", "weapons", "armor", "shields"}
+
+// effectTypes are the entry types an item effect can name: a rune or material is
+// an item, and a scroll's or wand's effect is its spell.
+var effectTypes = append([]string{"spells"}, itemTypes...)
 
 // unresolved is a game_id left without an entry id, and where it is in the ref.
 type unresolved struct {
@@ -65,11 +68,13 @@ func choose(cands []candidate, types []string) string {
 			fit = append(fit, c)
 		}
 	}
-	if len(fit) == 2 && fit[0].Type != fit[1].Type {
-		for i, c := range fit {
-			if c.Type == "weapons" && fit[1-i].Type == "equipment" {
-				return c.EntryID
-			}
+	if len(fit) == 2 {
+		a, b := fit[0], fit[1]
+		if a.Type == "equipment" {
+			a, b = b, a
+		}
+		if a.Type == "weapons" && b.Type == "equipment" {
+			return a.EntryID
 		}
 	}
 	if len(fit) == 1 {
@@ -102,25 +107,30 @@ func (r *result) fillRef(ref model.ContentRef, path string, answers map[string]a
 	mods := slices.Clone(ref.Modifications)
 	for i, raw := range mods {
 		p := path + ".modifications[" + strconv.Itoa(i) + "]"
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.UseNumber() // keep numbers exactly as stored
-		var v any
-		if err := dec.Decode(&v); err != nil {
-			return ref, fmt.Errorf("%s: %w", p, err)
-		}
-		before := r.filled
-		r.fillMod(v, p, "", answers)
-		if r.filled == before {
-			continue
-		}
-		b, err := json.Marshal(v)
+		mod, err := r.fillRawMod(raw, p, answers)
 		if err != nil {
 			return ref, fmt.Errorf("%s: %w", p, err)
 		}
-		mods[i] = b
+		mods[i] = mod
 	}
 	ref.Modifications = mods
 	return ref, nil
+}
+
+// fillRawMod fills one modification. With nothing to fill it returns raw itself.
+func (r *result) fillRawMod(raw json.RawMessage, path string, answers map[string]answer) (json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber() // keep numbers exactly as stored
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	before := r.filled
+	r.fillMod(v, path, "", answers)
+	if r.filled == before {
+		return raw, nil
+	}
+	return json.Marshal(v)
 }
 
 // fillMod fills v, part of a modification, in place: at any depth outside a json
@@ -132,42 +142,47 @@ func (r *result) fillMod(v any, path, kind string, answers map[string]answer) {
 			r.fillMod(e, path+"["+strconv.Itoa(i)+"]", kind, answers)
 		}
 	case map[string]any:
-		if k, ok := v["kind"].(string); ok {
-			kind = k
+		r.fillObject(v, path, kind, answers)
+	}
+}
+
+func (r *result) fillObject(obj map[string]any, path, kind string, answers map[string]answer) {
+	if k, ok := obj["kind"].(string); ok {
+		kind = k
+	}
+	for _, k := range slices.Sorted(maps.Keys(obj)) { // sorted: the same report every run
+		if k == "json" {
+			continue
 		}
-		keys := make([]string, 0, len(v))
-		for k := range v {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys) // same report every run
-		for _, k := range keys {
-			if k == "json" {
-				continue
-			}
-			gameID, isString := v[k].(string)
-			if !isString {
-				r.fillMod(v[k], path+"."+k, kind, answers)
-				continue
-			}
-			prefix, isID := strings.CutSuffix(k, "game_id")
-			if !isID || gameID == "" || (prefix != "" && !strings.HasSuffix(prefix, "_")) {
-				continue
-			}
-			entryKey := prefix + "entry_id"
-			if id, _ := v[entryKey].(string); id != "" {
-				r.had++
-			} else if id := r.pick(path+"."+k, gameID, modTypes(prefix, kind), answers); id != "" {
-				v[entryKey] = id
-			}
+		if s, ok := obj[k].(string); ok {
+			r.fillID(obj, k, s, path+"."+k, kind, answers)
+		} else {
+			r.fillMod(obj[k], path+"."+k, kind, answers)
 		}
 	}
 }
 
-// modTypes is the entry types a modification's id can name: runes and other item
-// effects are items. Any other id is only filled when one entry has it.
+// fillID puts the entry id beside obj[key] when key names a game_id.
+func (r *result) fillID(obj map[string]any, key, gameID, path, kind string, answers map[string]answer) {
+	prefix, ok := strings.CutSuffix(key, "game_id")
+	if !ok || gameID == "" || (prefix != "" && !strings.HasSuffix(prefix, "_")) {
+		return
+	}
+	entryKey := prefix + "entry_id"
+	if id, _ := obj[entryKey].(string); id != "" {
+		r.had++
+		return
+	}
+	if id := r.pick(path, gameID, modTypes(prefix, kind), answers); id != "" {
+		obj[entryKey] = id
+	}
+}
+
+// modTypes is the entry types a modification's id can name. An id whose place
+// doesn't say is only filled when one entry has it.
 func modTypes(prefix, kind string) []string {
 	if prefix == "effect_" || (prefix == "" && kind == "item_effect") {
-		return itemTypes
+		return effectTypes
 	}
 	return nil
 }
