@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -366,6 +368,58 @@ func TestRelease_KeepsEntryIDs(t *testing.T) {
 	}
 	if got := do(t, partyRoutes(player), http.MethodGet, treasurePath, "").Body.String(); strings.Contains(got, "entry_id") {
 		t.Errorf("masked item shows an entry id: %s", got)
+	}
+}
+
+// A realized value survives release, storage and a split; 0 stays distinct from
+// absent, same-ref lines stay separate, and masked loot hides it from players (5nf0).
+func TestRelease_KeepsRealizedValue(t *testing.T) {
+	h, db := newHandler(t, true, 0)
+	body := `{"client_ulid":"VAL","items":[
+		{"ref":{"game_id":"g"},"name":"tiered","qty":3,"value_cp":2000},
+		{"ref":{"game_id":"g"},"name":"ruined","qty":1,"value_cp":0},
+		{"ref":{"game_id":"g"},"name":"normal","qty":1},
+		{"ref":{"game_id":"g"},"name":"secret","qty":1,"value_cp":4000,"masked":true,"mask_label":"hidden"}]}`
+	rec := do(t, partyRoutes(h), http.MethodPost, relPath, body)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("release = %d, want 201; body=%s", rec.Code, rec.Body)
+	}
+	var res releaseResult
+	_ = json.Unmarshal(rec.Body.Bytes(), &res)
+	tiered := res.Items[0].ID
+	if rec := do(t, partyRoutes(h), http.MethodPost, sellPath(tiered), `{"client_ulid":"PART","qty":1,"coins":{"gp":10}}`); rec.Code != http.StatusCreated {
+		t.Fatalf("partial sale = %d; body=%s", rec.Code, rec.Body)
+	}
+
+	values := func(h *handler) map[string]string {
+		var tr treasureResult
+		_ = json.Unmarshal(do(t, partyRoutes(h), http.MethodGet, treasurePath, "").Body.Bytes(), &tr)
+		out := map[string]string{}
+		for _, it := range tr.Items {
+			key, v := it.Name, "absent"
+			if it.ID == "PART" {
+				key = "part"
+			}
+			if it.ValueCp != nil {
+				v = strconv.Itoa(*it.ValueCp)
+			}
+			out[key] = v
+		}
+		return out
+	}
+	want := map[string]string{"tiered": "2000", "part": "2000", "ruined": "0", "normal": "absent", "secret": "4000"}
+	if got := values(h); !maps.Equal(got, want) {
+		t.Fatalf("GM sees %v, want %v", got, want)
+	}
+	player := newHandlerMem(t, false, 0, db)
+	delete(want, "secret")
+	want["hidden"] = "absent"
+	if got := values(player); !maps.Equal(got, want) {
+		t.Fatalf("player sees %v, want %v", got, want)
+	}
+
+	if rec := do(t, partyRoutes(h), http.MethodPost, relPath, `{"client_ulid":"NEG","items":[{"ref":{"game_id":"g"},"name":"x","qty":1,"value_cp":-1}]}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("negative value_cp = %d, want 400", rec.Code)
 	}
 }
 

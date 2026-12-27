@@ -903,6 +903,14 @@ components:
         mask_label: { type: string, description: "What players see instead of the name" }
         identify_dc: { type: integer }
         sale_class: { $ref: "#/components/schemas/SaleClass" }
+        value_cp:
+          type: integer
+          minimum: 0
+          description: |
+            Realized value in copper, per unit (not times `qty`), when something such as a
+            skill check decided it. Overrides every other price the item has. 0 is a real
+            value: worth nothing. Leave it out for the item's normal price. `sale_percent`
+            still applies when it is sold.
     SaleClass: { type: string, enum: [normal, pure_treasure], description: "pure_treasure (coins, gems, art) sells at full price" }
     Item:
       type: object
@@ -921,6 +929,7 @@ components:
         for_sale: { type: boolean }
         sale_percent: { type: integer }
         sale_class: { $ref: "#/components/schemas/SaleClass" }
+        value_cp: { type: integer, minimum: 0, description: "Realized copper value per unit, set at release. Overrides every other price; 0 is a real value; absent means the normal price. Left out for players while the item is masked and unidentified." }
         status: { type: string, enum: [held, sold, assigned] }
         history:
           type: array

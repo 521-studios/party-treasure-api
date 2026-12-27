@@ -278,6 +278,7 @@ func TestItemValidate_DefaultsAndRejects(t *testing.T) {
 		t.Fatalf("defaults not applied: %+v", it)
 	}
 
+	neg := -1
 	bad := []Item{
 		{Qty: 0},                    // qty < 1
 		{Qty: 1, SaleClass: "junk"}, // invalid sale_class
@@ -285,6 +286,7 @@ func TestItemValidate_DefaultsAndRejects(t *testing.T) {
 		{Qty: 1, Status: "lost"},    // invalid status
 		{Qty: 1, SalePercent: -5},   // negative percent
 		{Qty: 1, IdentifyDC: -1},    // negative identify dc
+		{Qty: 1, ValueCp: &neg},     // negative realized value
 	}
 	for i, it := range bad {
 		if err := it.Validate(); err == nil {
