@@ -213,25 +213,16 @@ type Item struct {
 // Validate normalizes and checks an item in place. Pure treasure always sells at
 // 100% — that invariant is enforced here so it can never persist otherwise.
 func (it *Item) Validate() error {
-	if it.Qty < 1 {
-		return fmt.Errorf("qty must be >= 1")
+	if err := it.checkAmounts(); err != nil {
+		return err
 	}
 	if it.SaleClass == "" {
 		it.SaleClass = SaleNormal
 	} else if !validSaleClasses[it.SaleClass] {
 		return fmt.Errorf("invalid sale_class %q", it.SaleClass)
 	}
-	if it.SalePercent < 0 {
-		return fmt.Errorf("sale_percent must be >= 0")
-	}
 	if it.SaleClass == SalePureTreasure {
 		it.SalePercent = 100 // pure treasure always sells at full price
-	}
-	if it.IdentifyDC < 0 {
-		return fmt.Errorf("identify_dc must be >= 0")
-	}
-	if it.ValueCp != nil && *it.ValueCp < 0 {
-		return fmt.Errorf("value_cp must be >= 0")
 	}
 	if it.Owner == "" {
 		it.Owner = OwnerPool
@@ -242,6 +233,23 @@ func (it *Item) Validate() error {
 		it.Status = StatusHeld
 	} else if !validItemStatuses[it.Status] {
 		return fmt.Errorf("invalid status %q", it.Status)
+	}
+	return nil
+}
+
+// checkAmounts rejects out-of-range numbers.
+func (it *Item) checkAmounts() error {
+	if it.Qty < 1 {
+		return fmt.Errorf("qty must be >= 1")
+	}
+	if it.SalePercent < 0 {
+		return fmt.Errorf("sale_percent must be >= 0")
+	}
+	if it.IdentifyDC < 0 {
+		return fmt.Errorf("identify_dc must be >= 0")
+	}
+	if it.ValueCp != nil && *it.ValueCp < 0 {
+		return fmt.Errorf("value_cp must be >= 0")
 	}
 	return nil
 }
