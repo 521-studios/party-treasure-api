@@ -237,7 +237,6 @@ func (it *Item) Validate() error {
 	return nil
 }
 
-// checkAmounts rejects out-of-range numbers.
 func (it *Item) checkAmounts() error {
 	if it.Qty < 1 {
 		return fmt.Errorf("qty must be >= 1")
