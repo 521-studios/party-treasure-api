@@ -300,6 +300,7 @@ func (h *handler) createRelease(w http.ResponseWriter, r *http.Request) {
 			Owner:       model.OwnerPool,
 			SalePercent: salePct,
 			SaleClass:   ii.SaleClass,
+			ValueCp:     ii.ValueCp,
 			Status:      model.StatusHeld,
 			History:     []model.ItemEvent{{At: now, Kind: "released"}},
 		}

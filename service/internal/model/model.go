@@ -191,19 +191,23 @@ type Item struct {
 	// Variant is the chosen entry of the item's stat_block.variants, by name
 	// (e.g. "Striking (Greater)"), as encounter-builder-api sends it. Empty
 	// means the base item. Opaque here; the display side resolves it.
-	Variant     string      `json:"variant,omitempty"`
-	Name        string      `json:"name"`
-	Qty         int         `json:"qty"`
-	Masked      bool        `json:"masked"`
-	MaskLabel   string      `json:"mask_label,omitempty"`
-	IdentifyDC  int         `json:"identify_dc,omitempty"`
-	Identified  bool        `json:"identified"`
-	Owner       string      `json:"owner"`
-	ForSale     bool        `json:"for_sale"`
-	SalePercent int         `json:"sale_percent"`
-	SaleClass   SaleClass   `json:"sale_class,omitempty"`
-	Status      string      `json:"status"`
-	History     []ItemEvent `json:"history,omitempty"`
+	Variant     string    `json:"variant,omitempty"`
+	Name        string    `json:"name"`
+	Qty         int       `json:"qty"`
+	Masked      bool      `json:"masked"`
+	MaskLabel   string    `json:"mask_label,omitempty"`
+	IdentifyDC  int       `json:"identify_dc,omitempty"`
+	Identified  bool      `json:"identified"`
+	Owner       string    `json:"owner"`
+	ForSale     bool      `json:"for_sale"`
+	SalePercent int       `json:"sale_percent"`
+	SaleClass   SaleClass `json:"sale_class,omitempty"`
+	// ValueCp is the realized copper value of ONE unit, set at release when a skill
+	// check decided it (5nf0). It overrides every other price; 0 is a real value,
+	// nil means the item's normal price. Clients price sales with it, not this API.
+	ValueCp *int        `json:"value_cp,omitempty"`
+	Status  string      `json:"status"`
+	History []ItemEvent `json:"history,omitempty"`
 }
 
 // Validate normalizes and checks an item in place. Pure treasure always sells at
@@ -226,6 +230,9 @@ func (it *Item) Validate() error {
 	if it.IdentifyDC < 0 {
 		return fmt.Errorf("identify_dc must be >= 0")
 	}
+	if it.ValueCp != nil && *it.ValueCp < 0 {
+		return fmt.Errorf("value_cp must be >= 0")
+	}
 	if it.Owner == "" {
 		it.Owner = OwnerPool
 	} else if it.Owner != OwnerPool && !strings.HasPrefix(it.Owner, "CHARACTER#") {
@@ -241,7 +248,7 @@ func (it *Item) Validate() error {
 
 // MaskItemFor returns the view of an item a given caller may see. A GM sees
 // everything. A non-GM viewing a masked, unidentified item gets its identity
-// stripped: the ref and variant are blanked and the name becomes the mask label (or
+// stripped: the ref, variant and value are blanked and the name becomes the mask label (or
 // "Unidentified Item"). Identified or unmasked items are returned unchanged.
 // Pure function — it copies, never mutates the input.
 func MaskItemFor(item Item, isGM bool) Item {
@@ -250,6 +257,7 @@ func MaskItemFor(item Item, isGM bool) Item {
 	}
 	item.Ref = ContentRef{}
 	item.Variant = ""
+	item.ValueCp = nil
 	label := strings.TrimSpace(item.MaskLabel)
 	if label == "" {
 		label = "Unidentified Item"
@@ -488,6 +496,7 @@ type ItemInput struct {
 	MaskLabel  string     `json:"mask_label,omitempty"`
 	IdentifyDC int        `json:"identify_dc,omitempty"`
 	SaleClass  SaleClass  `json:"sale_class,omitempty"`
+	ValueCp    *int       `json:"value_cp,omitempty"` // per unit; see Item.ValueCp
 }
 
 // ItemUpdate is the PATCH body for an item's lifecycle. Every field is a pointer
