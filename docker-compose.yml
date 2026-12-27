@@ -8,8 +8,10 @@ services:
       - ${HOME}/.aws:/root/.aws:ro
     environment:
       ENV: local
-      OIDC_ISSUER: https://lets-roll.staging.521studios.com
-      OIDC_AUDIENCE: party-treasure-web
+      # As the staging deploy sets them (.github/workflows/deploy.yml).
+      OIDC_ISSUER: https://auth.staging.521studios.com
+      LETS_ROLL_URL: https://lets-roll.staging.521studios.com
+      OIDC_AUDIENCE: party-treasure-web-staging
       PARTY_TABLE: party-treasure-api-staging
       AWS_PROFILE: 521-Staging-Admin
       AWS_REGION: us-east-2
