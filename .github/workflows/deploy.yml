@@ -116,8 +116,8 @@ jobs:
       OIDC_ISSUER: https://auth.521studios.com
       LETS_ROLL_URL: https://lets-roll.521studios.com
       OIDC_AUDIENCE: party-treasure-web-production
-      # 6gju.15: "true" once Devon OKs it; until then lets-roll is asked.
-      MEMBERSHIP: "false"
+      # 6gju.15: as on staging. "false" goes back to lets-roll.
+      MEMBERSHIP: "true"
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v5
