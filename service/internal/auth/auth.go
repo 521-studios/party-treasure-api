@@ -315,6 +315,11 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (jwt.Token, error) {
 	if err != nil {
 		return nil, err
 	}
+	// An ID token has the same iss, aud and key, but carries azp; it travels in the
+	// sign-out URL (id_token_hint), so it must not work as a bearer. lets-roll's rule too.
+	if _, ok := tok.Get("azp"); ok {
+		return nil, errors.New("auth: an ID token is not a bearer token")
+	}
 	if v.audience != "" && !hasAud(tok, v.audience) && !v.isAPIToken(tok) {
 		return nil, fmt.Errorf("auth: aud %v not accepted", tok.Audience())
 	}

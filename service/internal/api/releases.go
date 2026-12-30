@@ -39,7 +39,7 @@ func accessFrom(ctx context.Context) partyAccess {
 // resolveParty works out the caller's standing in the party named by the URL. A
 // stub (a META with no lets-roll game) answers from its own META and roster. A
 // linked party, or a legacy one with no META (its id is the game id), asks
-// lets-roll as the caller, forwarding their bearer. Non-members get 403; an
+// the game source (membership-service or lets-roll) about the caller. Non-members get 403; an
 // outage is a 502, never a silent allow. ok=false means a response was written.
 func (h *handler) resolveParty(w http.ResponseWriter, r *http.Request) (partyAccess, bool) {
 	ctx := r.Context()
@@ -78,18 +78,18 @@ func (h *handler) resolveParty(w http.ResponseWriter, r *http.Request) (partyAcc
 		writeJSON(w, http.StatusNotFound, errBody("no such party"))
 		return partyAccess{}, false
 	}
-	bearer := auth.RawToken(ctx)
-	if bearer == "" { // shouldn't happen behind the auth middleware
+	u := caller(ctx)
+	if u.Bearer == "" { // shouldn't happen behind the auth middleware
 		writeJSON(w, http.StatusUnauthorized, errBody("missing token"))
 		return partyAccess{}, false
 	}
-	game, err := h.cfg.LetsRoll.FetchGame(ctx, bearer, gameID)
+	game, err := h.games().FetchGame(ctx, u, gameID)
 	if errors.Is(err, letsroll.ErrForbidden) {
 		writeJSON(w, http.StatusForbidden, errBody("not a member of this campaign"))
 		return partyAccess{}, false
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "lets-roll membership check failed", "campaign", gameID, "error", err)
+		slog.ErrorContext(ctx, "membership check failed", "campaign", gameID, "error", err)
 		writeJSON(w, http.StatusBadGateway, errBody("could not verify campaign membership"))
 		return partyAccess{}, false
 	}

@@ -93,18 +93,17 @@ func asUser(t *testing.T, sub string, roster []letsroll.Member, f func(t *testin
 	f(t)
 }
 
-// Every identity form reaches controls via letsroll.Member.Is (cy73.29): a
-// lets-roll id, an auth-service sign-up's ULID, and that sign-up's Doorkeeper id.
+// Both kinds of auth-service sub reach controls via letsroll.Member.Is: a migrated
+// user's old id, and a sign-up's ULID.
 func TestTrade_PlayerActsOnlyForOwnCharacters(t *testing.T) {
 	const ulid, otherULID = "01JF0000000000000000000000", "01JF0000000000000000000001"
-	signups := []letsroll.Member{{UserID: 9, PrincipalID: ulid, CharacterID: 1}, {UserID: 8, PrincipalID: otherULID, CharacterID: 2}}
+	signups := []letsroll.Member{{PrincipalID: ulid, CharacterID: 1}, {PrincipalID: otherULID, CharacterID: 2}}
 	for _, c := range []struct {
 		name, sub string
 		roster    []letsroll.Member
 	}{
-		{"lets-roll id", testSub, testRoster},
+		{"migrated id", testSub, testRoster},
 		{"auth-service ULID", ulid, signups},
-		{"sign-up via Doorkeeper id", "9", signups},
 	} {
 		t.Run(c.name, func(t *testing.T) { asUser(t, c.sub, c.roster, playerActsOnlyForOwnCharacters) })
 	}

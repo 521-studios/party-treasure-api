@@ -2,8 +2,8 @@
 
 Backend for Party Treasure — a Go Lambda serving a party's held loot + coin
 ledger for the 521 Studios cluster. Authenticates via lets-roll's OIDC provider
-(bearer JWTs verified against its JWKS) and reads campaign/membership from
-`lets-roll /api/v1`. Stores items + ledger in DynamoDB.
+(bearer JWTs verified against its JWKS) and asks membership-service who is in a
+campaign (`MEMBERSHIP=true`; otherwise `lets-roll /api/v1`). Stores items + ledger in DynamoDB.
 
 Sibling of `encounter-builder-api` (shared `ContentRef` shape, so released
 treasure refs round-trip between the two). Part of the 521 cluster.

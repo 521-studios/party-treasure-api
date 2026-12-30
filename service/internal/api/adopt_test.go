@@ -32,8 +32,10 @@ func adoptFixture(t *testing.T) (http.Handler, *memDynamo, *store.Store) {
 		}
 	}
 	r := partyRoutes(h)
-	testRoster = []letsroll.Member{{UserID: 7, CharacterID: 1, CharacterName: "Seelah"}, {UserID: 8, CharacterID: 2, CharacterName: " ezren "}}
-	t.Cleanup(func() { testRoster = []letsroll.Member{{UserID: 7, CharacterID: 1}, {UserID: 8, CharacterID: 2}} })
+	testRoster = []letsroll.Member{{PrincipalID: "7", CharacterID: 1, CharacterName: "Seelah"}, {PrincipalID: "8", CharacterID: 2, CharacterName: " ezren "}}
+	t.Cleanup(func() {
+		testRoster = []letsroll.Member{{PrincipalID: "7", CharacterID: 1}, {PrincipalID: "8", CharacterID: 2}}
+	})
 	rec := do(t, r, http.MethodPost, "/api/party/parties/S1/releases", `{"client_ulid":"R1","coins":{"gp":10},"items":[{"ref":{"game_id":"g"},"name":"Sword","qty":1}]}`)
 	want(t, rec, http.StatusCreated, "release")
 	item := decodeAs[struct{ Items []model.Item }](t, rec).Items[0].ID

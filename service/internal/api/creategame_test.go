@@ -42,11 +42,11 @@ func createGameServer(w http.ResponseWriter, r *http.Request) {
 		Src *string `json:"source_character_id"`
 	}
 	out := []ch{{ID: 100}}
-	testRoster = []letsroll.Member{{UserID: 7, CharacterID: 100, CharacterName: "GM"}}
+	testRoster = []letsroll.Member{{PrincipalID: "7", CharacterID: 100, CharacterName: "GM"}}
 	for i, c := range lastCreate.body.Characters {
 		src := c.SourceCharacterID
 		out = append(out, ch{ID: 101 + i, Src: &src})
-		testRoster = append(testRoster, letsroll.Member{UserID: 7, CharacterID: 101 + i, CharacterName: c.Name})
+		testRoster = append(testRoster, letsroll.Member{PrincipalID: "7", CharacterID: 101 + i, CharacterName: c.Name})
 	}
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(map[string]any{"game": map[string]any{"id": 3, "name": lastCreate.body.Name, "am_gm": true}, "characters": out})

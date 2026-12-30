@@ -149,7 +149,7 @@ func writeAtCap(w http.ResponseWriter, n int) {
 }
 
 // listParties returns the stub parties the caller is GM or a player of. Parties
-// linked to a Let's Roll game are listed by lets-roll's /api/v1/games.
+// linked to a Let's Roll game are in listGames.
 func (h *handler) listParties(w http.ResponseWriter, r *http.Request) {
 	sub := auth.Subject(r.Context())
 	if r.URL.Query().Get("deleted") == "true" {

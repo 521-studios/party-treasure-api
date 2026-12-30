@@ -24,6 +24,7 @@ const refreshBefore = 60 * time.Second
 // Source hands out a cached token for one scope.
 type Source struct {
 	issuer, clientID, secret, scope string
+	load                            func(context.Context) (clientID, secret string, err error) // NewLazy: read on first use
 	http                            *http.Client
 	now                             func() time.Time
 
@@ -50,6 +51,14 @@ func New(issuer, clientID, secret, scope string) *Source {
 	}
 }
 
+// NewLazy is New for credentials read by the first Token call that needs them, and
+// again after a failure, so a brief outage of their store doesn't outlast itself.
+func NewLazy(issuer, scope string, load func(context.Context) (clientID, secret string, err error)) *Source {
+	s := New(issuer, "", "", scope)
+	s.load = load
+	return s
+}
+
 // Token returns a valid access token, fetching a new one when the cached one is
 // missing or within refreshBefore of expiry.
 func (s *Source) Token(ctx context.Context) (string, error) {
@@ -61,6 +70,13 @@ func (s *Source) Token(ctx context.Context) (string, error) {
 	defer func() { <-s.sem }()
 	if s.tok != "" && s.now().Before(s.exp.Add(-refreshBefore)) {
 		return s.tok, nil
+	}
+	if s.clientID == "" && s.load != nil {
+		id, secret, err := s.load(ctx)
+		if err != nil {
+			return "", fmt.Errorf("svctoken: %w", err)
+		}
+		s.clientID, s.secret = id, secret
 	}
 	if s.tokenURL == "" {
 		u, err := s.discover(ctx)
