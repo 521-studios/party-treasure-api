@@ -32,3 +32,9 @@ variable "oidc_audience" {
   type        = string
   default     = "party-treasure-web"
 }
+
+variable "membership" {
+  description = "\"true\" asks membership-service who is in a lets-roll game (6gju.15). Anything else asks lets-roll's /api/v1; switching back loses nothing."
+  type        = string
+  default     = "false"
+}

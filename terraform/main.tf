@@ -105,7 +105,7 @@ resource "aws_iam_role_policy" "dynamo" {
 }
 
 # 32oq.5: PT's auth-service client credentials (written by 521-auth), for its
-# lr:create-game service token. Read only when the issuer isn't lets-roll (see
+# lr:create-game and mem:read (MEMBERSHIP) service tokens (see
 # internal/api/config.go). Secrets Manager appends a random 6-char suffix to the ARN.
 data "aws_iam_policy_document" "auth_client_secret" {
   statement {
@@ -146,6 +146,7 @@ resource "aws_lambda_function" "api" {
       OIDC_AUDIENCE            = var.oidc_audience
       LETS_ROLL_URL            = var.lets_roll_url
       RELEASE_SERVICE_ROLE_ARN = local.encounter_role_arn
+      MEMBERSHIP               = var.membership
     }
   }
 

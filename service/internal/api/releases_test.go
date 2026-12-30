@@ -137,7 +137,7 @@ func gmServer(t *testing.T, amGM bool, statusCode int) *httptest.Server {
 
 // testRoster is lets-roll's roster in tests: the caller (testSub, seeded by
 // partyRoutes) plays CHARACTER#1; another user plays CHARACTER#2.
-var testRoster = []letsroll.Member{{UserID: 7, CharacterID: 1}, {UserID: 8, CharacterID: 2}}
+var testRoster = []letsroll.Member{{PrincipalID: "7", CharacterID: 1}, {PrincipalID: "8", CharacterID: 2}}
 
 var testSub = "7" // var so asUser can swap identities (no test here runs in parallel)
 

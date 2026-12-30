@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -39,6 +38,10 @@ func New(baseURL string) *Client {
 	}
 }
 
+// User is who a game is asked about: their bearer, which lets-roll is sent, and their
+// sub, which membership-service is asked on behalf of.
+type User struct{ Bearer, Subject string }
+
 // Game is the subset of lets-roll's /api/v1/games/:id we care about.
 type Game struct {
 	ID   int    `json:"id"` // lets-roll game ids are integers
@@ -48,40 +51,37 @@ type Game struct {
 
 // FetchGame calls GET /api/v1/games/:id as the user (forwarding their bearer).
 // 404/403 collapse to ErrForbidden — the caller has no business with this game.
-func (c *Client) FetchGame(ctx context.Context, bearer, gameID string) (Game, error) {
+func (c *Client) FetchGame(ctx context.Context, u User, gameID string) (Game, error) {
 	var g Game
-	err := c.get(ctx, bearer, "/api/v1/games/"+gameID, "game", &g)
+	err := c.get(ctx, u.Bearer, "/api/v1/games/"+gameID, "game", &g)
 	return g, err
+}
+
+// ListGames calls GET /api/v1/games as the user: the unarchived games they are in.
+func (c *Client) ListGames(ctx context.Context, u User) ([]Game, error) {
+	var gs []Game
+	err := c.get(ctx, u.Bearer, "/api/v1/games", "games", &gs)
+	return gs, err
 }
 
 // Member is one entry of lets-roll's party roster: a character and the user who
 // owns it (lets-roll is the system of record for who plays which character).
 type Member struct {
-	UserID      int    `json:"user_id"`
-	PrincipalID string `json:"principal_id"` // auth-service sub; "" from older lets-roll
+	PrincipalID string `json:"principal_id"` // the player's auth-service sub; "" = unowned
 	CharacterID int    `json:"character_id"`
 	// For display and adoption's name match only; never for authorization.
 	CharacterName string `json:"character_name"`
 	Username      string `json:"username"`
 }
 
-// Is reports whether the verified token subject is this member's user. It
-// matches the auth-service sub (principal_id: a ULID for sign-ups, the user id
-// as text for migrated users) or the lets-roll user id (Doorkeeper's sub). The
-// two can't collide across users because lets-roll keeps a numeric principal_id
-// equal to its own user's id and refuses all-digit sign-up subs (User.provision;
-// principal_id is unique). Revisit if auth-service ever issues other numeric subs.
-func (m Member) Is(sub string) bool {
-	if sub == "" {
-		return false
-	}
-	return m.PrincipalID == sub || (m.UserID != 0 && strconv.Itoa(m.UserID) == sub)
-}
+// Is reports whether the verified token subject is this member's user. It matches
+// the auth-service sub only, never lets-roll's own user id (6gju.15).
+func (m Member) Is(sub string) bool { return sub != "" && m.PrincipalID == sub }
 
 // FetchMembers calls GET /api/v1/games/:id/members as the user. Errors as FetchGame.
-func (c *Client) FetchMembers(ctx context.Context, bearer, gameID string) ([]Member, error) {
+func (c *Client) FetchMembers(ctx context.Context, u User, gameID string) ([]Member, error) {
 	var m []Member
-	err := c.get(ctx, bearer, "/api/v1/games/"+gameID+"/members", "members", &m)
+	err := c.get(ctx, u.Bearer, "/api/v1/games/"+gameID+"/members", "members", &m)
 	return m, err
 }
 

@@ -130,7 +130,7 @@ func (notYours) Error() string { return "you can only act for your own character
 
 // controls reports which owners the caller may act for: any for the GM, else
 // the caller's characters: a stub's from its local roster, a lets-roll party's
-// from lets-roll's members list for the caller's user id. Fails closed: on a roster
+// from the game's roster, by the caller's sub. Fails closed: on a roster
 // error it writes the response and returns ok=false.
 func (h *handler) controls(w http.ResponseWriter, r *http.Request) (mine func(owner string) bool, ok bool) {
 	if isGM(r.Context()) {
@@ -144,13 +144,13 @@ func (h *handler) controls(w http.ResponseWriter, r *http.Request) (mine func(ow
 	if gameID == "" { // a route that skipped resolveParty (tests seed the URL id only)
 		gameID = chi.URLParam(r, "gameID")
 	}
-	members, err := h.cfg.LetsRoll.FetchMembers(r.Context(), auth.RawToken(r.Context()), gameID)
+	members, err := h.games().FetchMembers(r.Context(), caller(r.Context()), gameID)
 	if errors.Is(err, letsroll.ErrForbidden) {
 		writeJSON(w, http.StatusForbidden, errBody("not a member of this campaign"))
 		return nil, false
 	}
 	if err != nil {
-		slog.ErrorContext(r.Context(), "lets-roll roster fetch failed", "campaign", gameID, "error", err)
+		slog.ErrorContext(r.Context(), "roster fetch failed", "campaign", gameID, "error", err)
 		writeJSON(w, http.StatusBadGateway, errBody("could not verify your characters"))
 		return nil, false
 	}

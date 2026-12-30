@@ -84,6 +84,32 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
+  /api/party/games:
+    get:
+      tags: [parties]
+      summary: Your Let's Roll games
+      description: |
+        The unarchived games you run or play in. Each is a party: use its `id` as the
+        party id. Parties with no Let's Roll game are at `/api/party/parties`.
+      x-scopes: [pt.read]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [id, name, am_gm]
+                  properties:
+                    id: { type: string }
+                    name: { type: string }
+                    am_gm: { type: boolean, description: "you run it" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "502": { $ref: "#/components/responses/LetsRollDown" }
+
   /api/party/parties:
     post:
       tags: [parties]
@@ -124,7 +150,7 @@ paths:
       tags: [parties]
       summary: Your parties that have no Let's Roll game
       description: |
-        Parties you run or play in. Parties linked to a Let's Roll game are listed by Let's Roll (`GET /api/v1/games`).
+        Parties you run or play in. Your Let's Roll games are at `/api/party/games`.
         With `deleted=true`, instead the parties you GM that were deleted and can still be restored, each with `deleted_at` and `purge_at`.
       x-scopes: [pt.read]
       parameters:
@@ -227,6 +253,34 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/party/parties/{gameID}/members:
+    parameters: [{ $ref: "#/components/parameters/gameID" }]
+    get:
+      tags: [parties]
+      summary: The Let's Roll characters of a party's game (any member)
+      description: A party with no Let's Roll game answers 409; its characters are at `/characters`.
+      x-scopes: [pt.read]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [id, owner, name, mine]
+                  properties:
+                    id: { type: string }
+                    owner: { $ref: "#/components/schemas/Owner" }
+                    name: { type: string, description: "As in Let's Roll, where it may be blank" }
+                    player: { type: string, description: "Their Let's Roll username" }
+                    mine: { type: boolean, description: "you play it" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/LetsRollDown" }
 
   /api/party/parties/{gameID}/characters/{charID}:
     parameters: [{ $ref: "#/components/parameters/gameID" }, { name: charID, in: path, required: true, schema: { type: string } }]

@@ -20,7 +20,8 @@ type Config struct {
 	Auth     *auth.Verifier
 	Env      string
 	Store    *store.Store
-	LetsRoll *letsroll.Client
+	LetsRoll *letsroll.Client // creates games; also answers Games when that is nil
+	Games    GameSource       // who is in a game: membership-service (MEMBERSHIP=true)
 
 	// ServiceReleaseRoleARN is the IAM role ARN allowed to POST /releases as a
 	// trusted service (encounter-builder-api), authorized by its SigV4 caller
@@ -85,6 +86,8 @@ func (h *handler) routes(r chi.Router, bearer func(http.Handler) http.Handler) {
 		// Stub parties (no Let's Roll game): anyone signed in may start one.
 		r.Post("/api/party/parties", h.createParty)
 		r.Get("/api/party/parties", h.listParties)
+		// The caller's Let's Roll games (6gju.15).
+		r.Get("/api/party/games", h.listGames)
 		// Invite links: the token rides in the body so it never reaches a log.
 		r.Post("/api/party/invites/lookup", h.lookupInvite)
 		r.Post("/api/party/invites/claim", h.claimInvite)
@@ -100,6 +103,8 @@ func (h *handler) routes(r chi.Router, bearer func(http.Handler) http.Handler) {
 			r.Post("/restore", h.restoreParty)
 			// The local roster: a stub's, or an adopted party's leftover rows.
 			r.With(h.requireMember).Get("/characters", h.listCharacters)
+			// The Let's Roll roster of a linked or legacy party.
+			r.With(h.requireMember).Get("/members", h.listMembers)
 			r.With(h.requireGM).Post("/characters", h.createCharacter)
 			r.With(h.requireGM).Patch("/characters/{charID}", h.renameCharacter)
 			r.With(h.requireMember).Post("/characters/{charID}/unclaim", h.unclaimCharacter)

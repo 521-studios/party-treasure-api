@@ -22,7 +22,7 @@ func TestFetchGame_ForwardsBearerAndParsesGM(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	g, err := New(srv.URL).FetchGame(context.Background(), "tok-abc", "3")
+	g, err := New(srv.URL).FetchGame(context.Background(), User{Bearer: "tok-abc"}, "3")
 	if err != nil {
 		t.Fatalf("FetchGame: %v", err)
 	}
@@ -45,7 +45,7 @@ func TestFetchGame_ForbiddenAndNotFoundCollapse(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(code)
 		}))
-		if _, err := New(srv.URL).FetchGame(context.Background(), "t", "g1"); err != ErrForbidden {
+		if _, err := New(srv.URL).FetchGame(context.Background(), User{Bearer: "t"}, "g1"); err != ErrForbidden {
 			t.Fatalf("status %d: err = %v, want ErrForbidden", code, err)
 		}
 		srv.Close()
@@ -57,7 +57,7 @@ func TestFetchGame_UnexpectedStatusErrors(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()
-	if _, err := New(srv.URL).FetchGame(context.Background(), "t", "g1"); err == nil || err == ErrForbidden {
+	if _, err := New(srv.URL).FetchGame(context.Background(), User{Bearer: "t"}, "g1"); err == nil || err == ErrForbidden {
 		t.Fatalf("err = %v, want a non-forbidden error", err)
 	}
 }
@@ -72,40 +72,26 @@ func TestFetchMembers_ForwardsBearerAndParsesRoster(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	m, err := New(srv.URL).FetchMembers(context.Background(), "tok", "3")
+	m, err := New(srv.URL).FetchMembers(context.Background(), User{Bearer: "tok"}, "3")
 	if err != nil {
 		t.Fatalf("FetchMembers: %v", err)
 	}
 	if gotAuth != "Bearer tok" || gotPath != "/api/v1/games/3/members" {
 		t.Fatalf("auth=%q path=%q", gotAuth, gotPath)
 	}
-	if len(m) != 2 || m[0] != (Member{UserID: 7, PrincipalID: "7", CharacterID: 1, CharacterName: "Ezren", Username: "ann"}) || m[1] != (Member{UserID: 0, CharacterID: 2, CharacterName: "NPC"}) {
+	if len(m) != 2 || m[0] != (Member{PrincipalID: "7", CharacterID: 1, CharacterName: "Ezren", Username: "ann"}) || m[1] != (Member{CharacterID: 2, CharacterName: "NPC"}) {
 		t.Fatalf("members = %+v", m)
 	}
 }
 
+// Only the auth-service sub counts: an unowned character matches nobody.
 func TestMemberIs(t *testing.T) {
-	migrated := Member{UserID: 7, PrincipalID: "7", CharacterID: 1}
-	signup := Member{UserID: 9, PrincipalID: "01JF0000000000000000000000", CharacterID: 2}
-	legacy := Member{UserID: 7, CharacterID: 3} // lets-roll before principal_id
-	unowned := Member{CharacterID: 4}
 	for _, c := range []struct {
-		m    Member
-		sub  string
-		want bool
-	}{
-		{migrated, "7", true},
-		{signup, "01JF0000000000000000000000", true}, // auth-service sign-up
-		{signup, "9", true},                          // same user via a Doorkeeper token (prod)
-		{signup, "7", false},
-		{signup, "01JF0000000000000000000001", false}, // exact principal match only
-		{legacy, "7", true},
-		{migrated, "", false},
-		{unowned, "", false},
-		{unowned, "0", false}, // a null user_id never matches
-	} {
-		if got := c.m.Is(c.sub); got != c.want {
-			t.Errorf("%+v.Is(%q) = %v, want %v", c.m, c.sub, got, c.want)
+		principal, sub string
+		want           bool
+	}{{"7", "7", true}, {"01JF", "01JF", true}, {"7", "8", false}, {"7", "", false}, {"", "", false}} {
+		if got := (Member{PrincipalID: c.principal}).Is(c.sub); got != c.want {
+			t.Errorf("Is(%q) for %q = %v, want %v", c.sub, c.principal, got, c.want)
 		}
 	}
 }
@@ -119,7 +105,7 @@ func TestGet_CapsTheBody(t *testing.T) {
 		_, _ = w.Write([]byte(`{}]`))
 	}))
 	defer srv.Close()
-	if _, err := New(srv.URL).FetchMembers(context.Background(), "t", "3"); err == nil {
+	if _, err := New(srv.URL).FetchMembers(context.Background(), User{Bearer: "t"}, "3"); err == nil {
 		t.Fatal("an over-cap roster decoded; want an error")
 	}
 }

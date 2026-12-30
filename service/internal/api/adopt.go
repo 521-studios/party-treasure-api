@@ -136,18 +136,18 @@ func (h *handler) adoptCheck(w http.ResponseWriter, r *http.Request, gameID stri
 	if meta.LetsRollGameID != "" && meta.LetsRollGameID != gameID {
 		return fail(http.StatusConflict, "this party is already linked to another Let's Roll game")
 	}
-	bearer := auth.RawToken(ctx)
-	game, err := h.cfg.LetsRoll.FetchGame(ctx, bearer, gameID)
+	u := caller(ctx)
+	game, err := h.games().FetchGame(ctx, u, gameID)
 	if errors.Is(err, letsroll.ErrForbidden) || (err == nil && !game.AmGM) {
 		return fail(http.StatusForbidden, "you must be the GM of that Let's Roll game")
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "lets-roll game fetch failed", "campaign", gameID, "error", err)
+		slog.ErrorContext(ctx, "game fetch failed", "campaign", gameID, "error", err)
 		return fail(http.StatusBadGateway, "could not reach Let's Roll")
 	}
-	members, err := h.cfg.LetsRoll.FetchMembers(ctx, bearer, gameID)
+	members, err := h.games().FetchMembers(ctx, u, gameID)
 	if err != nil {
-		slog.ErrorContext(ctx, "lets-roll roster fetch failed", "campaign", gameID, "error", err)
+		slog.ErrorContext(ctx, "roster fetch failed", "campaign", gameID, "error", err)
 		return fail(http.StatusBadGateway, "could not read that game's characters")
 	}
 	if meta.LetsRollGameID == gameID { // a retry of this adoption: let it finish
