@@ -30,7 +30,7 @@ type Client struct {
 	http    *http.Client
 }
 
-// New builds a client; baseURL is lets-roll's host. With nil tokens every call fails.
+// New builds a client; baseURL is lets-roll's host.
 func New(baseURL string, tokens Tokens) *Client {
 	return &Client{baseURL: strings.TrimRight(baseURL, "/"), tokens: tokens, http: &http.Client{
 		Timeout: 5 * time.Second,
@@ -116,9 +116,6 @@ func (c *Client) fetch(ctx context.Context, u letsroll.User, gameID string) (gam
 func (c *Client) get(ctx context.Context, path string, u letsroll.User, out any) error {
 	if u.Subject == "" {
 		return fmt.Errorf("membership: no user to ask for")
-	}
-	if c.tokens == nil {
-		return fmt.Errorf("membership: no service client credentials")
 	}
 	tok, err := c.tokens.Token(ctx)
 	if err != nil {

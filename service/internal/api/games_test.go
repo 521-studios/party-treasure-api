@@ -14,9 +14,10 @@ import (
 
 // fakeGames is membership-service: the caller GMs game 1, and lets-roll must not be asked.
 type fakeGames struct {
-	gm    bool
-	err   error
-	asked []string
+	gm        bool
+	err       error // every call
+	rosterErr error // FetchMembers only
+	asked     []string
 }
 
 func (f *fakeGames) note(u letsroll.User, what string) { f.asked = append(f.asked, u.Subject+" "+what) }
@@ -32,7 +33,7 @@ func (f *fakeGames) FetchMembers(_ context.Context, u letsroll.User, id string) 
 		{PrincipalID: "7", CharacterID: 1, CharacterName: "Ezren", Username: "ann"},
 		{PrincipalID: "secret-sub", CharacterID: 2, CharacterName: "Kyra", Username: "bo"},
 		{PrincipalID: "secret-sub"}, // no character: nothing it could hold
-	}, f.err
+	}, errors.Join(f.err, f.rosterErr)
 }
 
 func (f *fakeGames) ListGames(_ context.Context, u letsroll.User) ([]letsroll.Game, error) {
@@ -74,10 +75,19 @@ func TestListMembers(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "secret-sub") {
 		t.Fatal("another player's sub was sent")
 	}
+	if len(f.asked) != 2 || f.asked[1] != "7 members 1" {
+		t.Fatalf("asked %v", f.asked)
+	}
 	f.err = letsroll.ErrForbidden
 	want(t, do(t, r, http.MethodGet, "/api/party/parties/1/members", ""), http.StatusForbidden, "not in the game")
 	f.err = errors.New("down")
 	want(t, do(t, r, http.MethodGet, "/api/party/parties/1/members", ""), http.StatusBadGateway, "down")
+	// Removed, or down, between the two reads.
+	f.err, f.rosterErr = nil, letsroll.ErrForbidden
+	want(t, do(t, r, http.MethodGet, "/api/party/parties/1/members", ""), http.StatusForbidden, "removed since")
+	f.rosterErr = errors.New("down")
+	want(t, do(t, r, http.MethodGet, "/api/party/parties/1/members", ""), http.StatusBadGateway, "roster down")
+	f.err = errors.New("down")
 
 	if _, _, err := store.New(mem, "t").CreateParty(context.Background(), model.PartyMeta{ID: "S1", Name: "Crew", GMSub: "7"}, "C1"); err != nil {
 		t.Fatal(err)
@@ -87,6 +97,17 @@ func TestListMembers(t *testing.T) {
 	want(t, do(t, r, http.MethodGet, "/api/party/parties/S1", ""), http.StatusOK, "it still opens while down")
 	if len(f.asked) != 0 {
 		t.Fatalf("a party with no game asked %v", f.asked)
+	}
+
+	// Once linked, the roster is the game's, not the party id's.
+	f.err, f.rosterErr, f.gm = nil, nil, true
+	want(t, do(t, r, http.MethodPost, "/api/party/parties/S1/adopt", `{"game_id":"1","map":{}}`), http.StatusOK, "adopt")
+	for _, id := range []string{"S1", "1"} {
+		f.asked = nil
+		want(t, do(t, r, http.MethodGet, "/api/party/parties/"+id+"/members", ""), http.StatusOK, "linked party by "+id)
+		if len(f.asked) != 2 || f.asked[1] != "7 members 1" {
+			t.Fatalf("by %s: asked %v, want game 1's roster", id, f.asked)
+		}
 	}
 }
 

@@ -111,11 +111,9 @@ func TestNeverAsksWithoutAUserOrToken(t *testing.T) {
 	if _, err := c.ListGames(context.Background(), letsroll.User{Bearer: "t"}); err == nil {
 		t.Fatal("no subject: want an error")
 	}
-	for _, src := range []Tokens{nil, tokens{err: errors.New("auth down")}} {
-		c.tokens = src
-		if _, err := c.ListGames(context.Background(), user); err == nil {
-			t.Fatalf("tokens %v: want an error", src)
-		}
+	c.tokens = tokens{err: errors.New("auth down")}
+	if _, err := c.ListGames(context.Background(), user); err == nil {
+		t.Fatal("no service token: want an error")
 	}
 	if got.URL != nil {
 		t.Fatalf("asked %s", got.URL)

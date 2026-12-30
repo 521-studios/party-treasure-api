@@ -29,9 +29,10 @@ lets-roll OIDC bearer. `internal/auth` verifies RS256 + `iss` + `exp` + (optiona
 `aud` offline against the cached JWKS; the verified `sub` is on the request
 context. Campaign authZ asks who is in the game (`handler.games()`, one `GameSource`):
 membership-service on behalf of the verified `sub`, with PT's `mem:read` service token, when
-`MEMBERSHIP=true` (6gju.15); else `lets-roll /api/v1` with the caller's own bearer. Only its 404
-`game_not_found` means "not a member"; any other failure is a 502. `requireGM` for writes, `requireMember` for reads (it records GM-status on the
-context so reads can mask content for players).
+`MEMBERSHIP=true` (6gju.15); else `lets-roll /api/v1` with the caller's own bearer. From
+membership-service only the 404 `game_not_found` means "not a member"; any other failure is a
+502. `requireGM` for writes, `requireMember` for reads (it records GM-status on the
+context so reads can mask content for players). An ID token (it has `azp`) is refused as a bearer.
 Trades add per-character authZ: a player acts only for characters the game's roster lists
 for their `sub` (`principal_id`/`owner_sub`, never lets-roll's user id; the GM for anyone). `controls` in
 `internal/api/trades.go` is the one place that knows where membership comes from.
@@ -43,8 +44,9 @@ linked party `{lets_roll_game_id}` (ask lets-roll), and an id PT holds nothing f
 
 User API tokens (PATs from auth-service, 8l2c): `aud` `party-treasure-<ENV>-api` is
 accepted beside `OIDC_AUDIENCE`, and only those tokens are scope-checked: `pt.read` for
-GET/HEAD, `pt.write` for the rest (403 otherwise). Their forwarded GM checks need
-lets-roll to accept that audience too (8l2c.4).
+GET/HEAD, `pt.write` for the rest (403 otherwise). With `MEMBERSHIP` off their
+forwarded checks need lets-roll to accept that audience too (8l2c.4), which it does except for the
+games list: `GET /api/party/games` is then a 502 for a PAT.
 
 `GET /api/party/games` (my games) and `/parties/{id}/members` (a game's roster) serve the web from
 the same source; players' subs are never sent, only `mine`.
