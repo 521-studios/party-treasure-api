@@ -11,6 +11,7 @@ party-treasure-api/
 │   ├── cmd/lambda/           # Lambda entrypoint (chi via API-GW-v2 proxy; PURGE_JOB=1: the purge)
 │   ├── cmd/local/            # local net/http server (:8092)
 │   ├── cmd/backfill/         # one-off: entry_id beside stored game_ids (quck.6.2); dry run unless -write
+│   ├── cmd/forget/           # one person's data: lists it; -delete erases it (oh8o9.3.5)
 │   └── internal/
 │       ├── api/              # NewRouter + handlers (routes under /api/party)
 │       ├── auth/             # OIDC bearer-token verification (JWKS)
@@ -70,6 +71,9 @@ from an EventBridge Scheduler schedule in `terraform/`. `store.PurgeParty` delet
 (USER#, CREATE#, INVITE#) first, then the partition, META last, then the marker, so a run that
 stops part-way is finished by the next; it never erases a party that isn't deleted and due. One
 log line per party: id and row counts, no subs.
+Deleting a person (`cmd/forget`, `store/forget.go`; 521-architect delete-my-data.md): their sub is only in META `gm_sub`,
+`CHAR#` `owner_sub` and `USER#<sub>`; a new row that stores a sub must be added there. `gm_sub` goes stale when a
+linked game changes hands, so linked parties are erased only by `-games`, the ids lets-roll deleted. Run it after lets-roll's.
 Party ids are opaque (521-architect modules-and-parties.md): a legacy party's is its
 lets-roll game id (no `META`; lets-roll answers membership and roster); a stub's is a
 server-minted ULID (never client-chosen: it could equal a game id and take over that
