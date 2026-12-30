@@ -215,7 +215,8 @@ func (s *Store) Forget(ctx context.Context, p Person, games []string, now time.T
 }
 
 // eraseNow hides the party first, so nobody writes to it while its rows go and
-// the daily purge finishes it if this stops part-way and nobody runs it again.
+// the daily purge finishes it if this stops part-way and nobody runs it again
+// (all but an adopted party's member rows, which only name its other players).
 func (s *Store) eraseNow(ctx context.Context, pp PersonParty, sub string, games []string, now time.Time) error {
 	m, err := s.GetMetaIncludingDeleted(ctx, pp.ID)
 	if errors.Is(err, ErrNotFound) { // legacy, or the purge got here first
