@@ -5,7 +5,9 @@
 //	AWS_PROFILE=521-Staging-Admin AWS_REGION=us-east-2 go run ./cmd/forget -table party-treasure-api-staging -sub <sub> -games 12,34 -delete
 //
 // The list goes to stdout as JSON and is the person's copy, so it leaves out
-// other people's ids. stderr gets ids and counts, never a name.
+// other people's ids. It has their characters in other people's parties, but not
+// what those characters hold: that's the party's, and stays with it. stderr gets
+// ids and counts, never a name.
 //
 // Run it after Let's Roll's own deletion, and give -games the games that one
 // deleted: a linked party goes with its game, and Party Treasure can't tell who
@@ -54,7 +56,7 @@ type options struct {
 	del        bool
 }
 
-var gameID = regexp.MustCompile(`^[0-9]+$`)
+var gameID = regexp.MustCompile(`^[1-9][0-9]*$`)
 
 func parseArgs(args []string) (options, error) {
 	var o options
@@ -84,6 +86,19 @@ func parseArgs(args []string) (options, error) {
 	return o, nil
 }
 
+// kinds counts rows by the first part of their sk; a USER# row's by its pk.
+func kinds(rows []store.PersonRow) map[string]int {
+	n := map[string]int{}
+	for _, r := range rows {
+		k, _, _ := strings.Cut(r.SK, "#")
+		if strings.HasPrefix(r.PK, "USER#") {
+			k = "USER"
+		}
+		n[k]++
+	}
+	return n
+}
+
 func run(ctx context.Context, st *store.Store, db dynamodb.ScanAPIClient, o options, stdout, stderr io.Writer) error {
 	p, err := st.Person(ctx, db, o.sub, o.games)
 	if err != nil {
@@ -91,6 +106,21 @@ func run(ctx context.Context, st *store.Store, db dynamodb.ScanAPIClient, o opti
 	}
 	fmt.Fprintf(stderr, "sub %s on %s: found parties=%d linked=%d characters=%d user_rows=%d\n",
 		p.Sub, o.table, len(p.Parties), len(p.Linked), len(p.Characters), p.UserRows)
+	fmt.Fprintf(stderr, "rows: %v\n", kinds(p.Rows))
+	matched := map[string]bool{}
+	for _, pp := range p.Parties {
+		matched[pp.GameID] = true
+		if pp.GameID == "" {
+			fmt.Fprintf(stderr, "party %s goes: theirs, with no game\n", pp.ID)
+		} else {
+			fmt.Fprintf(stderr, "party %s goes: game %s is in -games\n", pp.ID, pp.GameID)
+		}
+	}
+	for _, g := range o.games {
+		if !matched[g] {
+			fmt.Fprintf(stderr, "game %s has no party here: check the id, unless it never had one or this is a rerun\n", g)
+		}
+	}
 	for _, l := range p.Linked {
 		fmt.Fprintf(stderr, "party %s stays, without their id: it belongs to game %s. If Let's Roll deleted that game, add it to -games first.\n", l.ID, l.GameID)
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -20,7 +21,7 @@ func TestParseArgs(t *testing.T) {
 	if o, err := parseArgs(append(ok, "-delete")); err != nil || !o.del {
 		t.Fatalf("%+v, %v: want delete", o, err)
 	}
-	for _, bad := range [][]string{{"-table", "t"}, {"-sub", "s"}, append(ok, "-games", "12,", "34"), append(ok, "-games", "12,"), append(ok, "-games", "01KSTUB"), append(ok, "true", "-delete")} {
+	for _, bad := range [][]string{{"-table", "t"}, {"-sub", "s"}, append(ok, "-games", "12,", "34"), append(ok, "-games", "12,"), append(ok, "-games", "012"), append(ok, "-games", "01KSTUB"), append(ok, "true", "-delete")} {
 		if o, err := parseArgs(bad); err == nil {
 			t.Errorf("%q gave %+v, want an error", bad, o)
 		}
@@ -37,15 +38,34 @@ func (readOnly) Scan(context.Context, *dynamodb.ScanInput, ...func(*dynamodb.Opt
 	}}, nil
 }
 
+func (readOnly) Query(context.Context, *dynamodb.QueryInput, ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
+	return &dynamodb.QueryOutput{}, nil
+}
+
 func TestRun_ListsWithoutWritingOrLoggingNames(t *testing.T) {
 	var out, log bytes.Buffer
-	if err := run(context.Background(), store.New(readOnly{}, "t"), readOnly{}, options{table: "t", sub: "s"}, &out, &log); err != nil {
+	if err := run(context.Background(), store.New(readOnly{}, "t"), readOnly{}, options{table: "t", sub: "s", games: []string{"99"}}, &out, &log); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "Private Name") {
 		t.Errorf("the list lacks the party: %s", out.String())
 	}
-	if l := log.String(); strings.Contains(l, "Private Name") || !strings.Contains(l, "linked=1") || !strings.Contains(l, "game 73") {
+	if l := log.String(); strings.Contains(l, "Private Name") || !strings.Contains(l, "linked=1") || !strings.Contains(l, "game 73") || !strings.Contains(l, "game 99 has no party here") || !strings.Contains(l, "META:1") {
 		t.Errorf("log: %s", l)
+	}
+}
+
+// failing refuses the first thing a delete does after the list.
+type failing struct{ readOnly }
+
+func (failing) GetItem(context.Context, *dynamodb.GetItemInput, ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
+	return nil, errors.New("down")
+}
+
+func TestRun_DeleteThatFailsSaysSo(t *testing.T) {
+	var out, log bytes.Buffer
+	err := run(context.Background(), store.New(failing{}, "t"), failing{}, options{table: "t", sub: "s", games: []string{"73"}, del: true}, &out, &log)
+	if err == nil || strings.Contains(log.String(), "deleted") || out.Len() > 0 {
+		t.Fatalf("err %v, log %q, out %q", err, log.String(), out.String())
 	}
 }

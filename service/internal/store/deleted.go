@@ -79,7 +79,8 @@ func (s *Store) SetDeleted(ctx context.Context, partyID string, at *time.Time, c
 }
 
 // ListDeletedParties returns the hidden parties sub GMs that can still be
-// restored (deleted less than PurgeAfter before now).
+// restored (deleted less than PurgeAfter before now). Only forget.go hides a
+// linked party, to erase it, so those never come back.
 func (s *Store) ListDeletedParties(ctx context.Context, sub string, now time.Time) ([]model.PartyMeta, error) {
 	rows, err := s.queryPK(ctx, "USER#"+sub, "PARTY#")
 	if err != nil {
@@ -95,7 +96,7 @@ func (s *Store) ListDeletedParties(ctx context.Context, sub string, now time.Tim
 		if err != nil {
 			return nil, err
 		}
-		if m.DeletedAt != nil && m.GMSub == sub && now.Before(m.DeletedAt.Add(PurgeAfter)) {
+		if m.DeletedAt != nil && m.LetsRollGameID == "" && m.GMSub == sub && now.Before(m.DeletedAt.Add(PurgeAfter)) {
 			out = append(out, m)
 		}
 	}

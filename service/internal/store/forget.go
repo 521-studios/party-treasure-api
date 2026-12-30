@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/521studios/party-treasure-api/internal/model"
@@ -33,7 +34,12 @@ type Person struct {
 	Rows []PersonRow
 }
 
-type PersonParty struct{ ID, GameID string } // GameID "" = no Let's Roll game
+type PersonParty struct {
+	ID, GameID string // GameID "" = no Let's Roll game
+	// members are the USER#<sub> partitions with a row for it. Adoption takes the
+	// subs off the roster but leaves these, so the roster can't lead to them.
+	members []string
+}
 
 // PersonCharacter is one they play in a party that stays.
 type PersonCharacter struct{ PartyID, ID string }
@@ -51,14 +57,16 @@ func (s *Store) Person(ctx context.Context, db dynamodb.ScanAPIClient, sub strin
 	p := Person{Sub: sub}
 	var userRows, linkedRows, charRows []map[string]types.AttributeValue
 	erase := map[string]bool{}
+	members := map[string][]string{} // PARTY#<id> → USER#<sub>
 	pages := dynamodb.NewScanPaginator(db, &dynamodb.ScanInput{
 		TableName:        aws.String(s.table),
 		ConsistentRead:   aws.Bool(true),
-		FilterExpression: aws.String("pk = :user OR sk = :meta OR begins_with(sk, :char)"),
+		FilterExpression: aws.String("pk = :user OR sk = :meta OR begins_with(sk, :char) OR begins_with(sk, :party)"),
 		ExpressionAttributeValues: map[string]types.AttributeValue{
-			":user": &types.AttributeValueMemberS{Value: "USER#" + sub},
-			":meta": &types.AttributeValueMemberS{Value: metaSK},
-			":char": &types.AttributeValueMemberS{Value: charSKPrefix},
+			":user":  &types.AttributeValueMemberS{Value: "USER#" + sub},
+			":meta":  &types.AttributeValueMemberS{Value: metaSK},
+			":char":  &types.AttributeValueMemberS{Value: charSKPrefix},
+			":party": &types.AttributeValueMemberS{Value: "PARTY#"},
 		},
 	})
 	for pages.HasMorePages() {
@@ -68,9 +76,13 @@ func (s *Store) Person(ctx context.Context, db dynamodb.ScanAPIClient, sub strin
 		}
 		for _, r := range page.Items {
 			pk, sk := keyOf(r)
+			if strings.HasPrefix(sk, "PARTY#") {
+				members[sk] = append(members[sk], pk)
+			}
 			switch {
 			case pk == "USER#"+sub:
 				userRows = append(userRows, r)
+			case strings.HasPrefix(sk, "PARTY#"): // someone else's
 			case sk == metaSK:
 				m, err := decodePayload[model.PartyMeta](r)
 				if err != nil {
@@ -110,7 +122,8 @@ func (s *Store) Person(ctx context.Context, db dynamodb.ScanAPIClient, sub strin
 		}
 	}
 
-	for _, pp := range p.Parties {
+	for i, pp := range p.Parties {
+		p.Parties[i].members = members[partyPK(pp.ID)]
 		rows, err := s.queryPrefix(ctx, pp.ID, "")
 		if err != nil {
 			return Person{}, err
@@ -223,6 +236,13 @@ func (s *Store) eraseNow(ctx context.Context, pp PersonParty, sub string, games 
 	}
 	if m.DeletedAt == nil {
 		if m, err = s.SetDeleted(ctx, pp.ID, &now, check); err != nil {
+			return err
+		}
+	}
+	for _, u := range pp.members {
+		if err := s.deleteRow(ctx, map[string]types.AttributeValue{
+			"pk": &types.AttributeValueMemberS{Value: u}, "sk": &types.AttributeValueMemberS{Value: partyPK(pp.ID)},
+		}); err != nil {
 			return err
 		}
 	}

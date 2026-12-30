@@ -13,12 +13,16 @@ import (
 
 	"github.com/521studios/party-treasure-api/internal/model"
 	"github.com/521studios/party-treasure-api/internal/store"
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
 // Scan applies Person's filter, three rows a page.
 func (m *memDynamo) Scan(_ context.Context, in *dynamodb.ScanInput, _ ...func(*dynamodb.Options)) (*dynamodb.ScanOutput, error) {
+	if f := aws.ToString(in.FilterExpression); f != "pk = :user OR sk = :meta OR begins_with(sk, :char) OR begins_with(sk, :party)" {
+		return nil, errors.New("this fake doesn't know the filter " + f)
+	}
 	v := in.ExpressionAttributeValues
 	keys := slices.Sorted(maps.Keys(m.items))
 	if in.ExclusiveStartKey != nil {
@@ -28,7 +32,7 @@ func (m *memDynamo) Scan(_ context.Context, in *dynamodb.ScanInput, _ ...func(*d
 	out := &dynamodb.ScanOutput{}
 	for i, k := range keys {
 		it := m.items[k]
-		if av(it["pk"]) == av(v[":user"]) || av(it["sk"]) == av(v[":meta"]) || strings.HasPrefix(av(it["sk"]), av(v[":char"])) {
+		if av(it["pk"]) == av(v[":user"]) || av(it["sk"]) == av(v[":meta"]) || strings.HasPrefix(av(it["sk"]), av(v[":char"])) || strings.HasPrefix(av(it["sk"]), av(v[":party"])) {
 			out.Items = append(out.Items, it)
 		}
 		if i == 2 && len(keys) > 3 {
@@ -73,11 +77,12 @@ func (f *failAfter) TransactWriteItems(ctx context.Context, in *dynamodb.Transac
 	return f.memDynamo.TransactWriteItems(ctx, in, o...)
 }
 
-type forgetIDs struct{ own, deleted, theirs, gone, handed string }
+type forgetIDs struct{ own, deleted, theirs, gone, handed, taken string }
 
 // twoPeople is a table where "ann-sub" is to be forgotten and "bob-sub" isn't.
 // Let's Roll deleted games 71 (adopted) and 72 (legacy); Ann adopted game 73,
-// but someone else runs it now; 74 is a legacy party she has nothing to do with.
+// but someone else runs it now; Bob adopted game 76, which Ann runs now and
+// Let's Roll deleted; 74 is a legacy party she has nothing to do with.
 func twoPeople(t *testing.T) (*memDynamo, forgetIDs) {
 	t.Helper()
 	mem := newMem()
@@ -105,14 +110,21 @@ func twoPeople(t *testing.T) (*memDynamo, forgetIDs) {
 		must(err)
 		linked := old
 		linked.LetsRollGameID = game
-		must(st.Adopt(ctx, store.Adoption{Old: old, Meta: linked}))
+		chars, err := st.ListCharacters(ctx, party)
+		must(err)
+		bare := slices.Clone(chars) // as the API's adoption does: the subs go, the USER# rows stay
+		for i := range bare {
+			bare[i].OwnerSub = ""
+		}
+		must(st.Adopt(ctx, store.Adoption{Old: old, Meta: linked, OldCharacters: chars, Characters: bare}))
 	}
 	var ids forgetIDs
 	asUser(t, "ann-sub", nil, func(t *testing.T) {
 		ids.own, ids.deleted, ids.gone, ids.handed = mk("Own"), mk("Deleted"), mk("Gone"), mk("Handed")
 		want(t, do(t, r, http.MethodPut, "/api/party/parties/"+ids.own+"/invite", `{}`), http.StatusCreated, "invite")
 	})
-	asUser(t, "bob-sub", nil, func(t *testing.T) { ids.theirs = mk("Theirs") })
+	asUser(t, "bob-sub", nil, func(t *testing.T) { ids.theirs, ids.taken = mk("Theirs"), mk("Taken") })
+	play(ids.taken, "CatInTaken", "cat-sub")
 	play(ids.own, "BobInOwn", "bob-sub")
 	play(ids.own, "AnnInOwn", "ann-sub")
 	play(ids.theirs, "AnnInTheirs", "ann-sub")
@@ -123,6 +135,7 @@ func twoPeople(t *testing.T) (*memDynamo, forgetIDs) {
 	})
 	adopt(ids.gone, "71")
 	adopt(ids.handed, "73")
+	adopt(ids.taken, "76")
 	for _, g := range []string{"72", "74"} {
 		must(st.PutLedger(ctx, g, model.LedgerEntry{ID: "L" + g, Kind: "release"}))
 	}
@@ -138,7 +151,7 @@ func blob(it map[string]types.AttributeValue) string {
 }
 
 func TestForget_ErasesOnePersonAndNobodyElse(t *testing.T) {
-	ctx, games := context.Background(), []string{"71", "72"}
+	ctx, games := context.Background(), []string{"71", "72", "76"}
 	forget := func(db store.DynamoAPI, mem *memDynamo) error {
 		p, err := store.New(mem, "t").Person(ctx, mem, "ann-sub", games)
 		if err != nil {
@@ -160,7 +173,7 @@ func TestForget_ErasesOnePersonAndNobodyElse(t *testing.T) {
 			}
 		}
 
-		for _, gone := range []string{"ann-sub", ids.own, ids.deleted, ids.gone, "PARTY#72 ", "GAME#71"} {
+		for _, gone := range []string{"ann-sub", ids.own, ids.deleted, ids.gone, ids.taken, "PARTY#72 ", "GAME#71"} {
 			for k, it := range mem.items {
 				// A run that stops between META and its PURGE marker leaves the
 				// marker, which names nobody, for the daily purge.
@@ -169,10 +182,10 @@ func TestForget_ErasesOnePersonAndNobodyElse(t *testing.T) {
 				}
 			}
 		}
-		stripped := map[string]bool{"PARTY#" + ids.theirs + "\x00CHAR#AnnInTheirs": true, "PARTY#" + ids.handed + "\x00META": true, "PARTY#" + ids.handed + "\x00CHAR#AnnInHanded": true}
+		stripped := map[string]bool{"PARTY#" + ids.theirs + "\x00CHAR#AnnInTheirs": true, "PARTY#" + ids.handed + "\x00META": true}
 		for k, was := range before {
-			erased := strings.HasPrefix(k, "USER#ann-sub") || strings.HasPrefix(k, "PARTY#72\x00") || strings.HasPrefix(k, "GAME#71") || strings.HasPrefix(k, "INVITE#") ||
-				strings.Contains(k, ids.own) || strings.Contains(k, ids.deleted) || strings.Contains(k, ids.gone)
+			erased := strings.HasPrefix(k, "USER#ann-sub") || strings.HasPrefix(k, "PARTY#72\x00") || strings.HasPrefix(k, "GAME#71") || strings.HasPrefix(k, "GAME#76") || strings.HasPrefix(k, "INVITE#") ||
+				strings.Contains(k, ids.own) || strings.Contains(k, ids.deleted) || strings.Contains(k, ids.gone) || strings.Contains(k, ids.taken) || strings.Contains(was, ids.taken)
 			it, there := mem.items[k]
 			switch {
 			case erased && there && av(it["pk"]) != "PURGE":
@@ -202,7 +215,7 @@ func TestPerson_ListsTheirsWithoutOtherPeoplesIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Parties) != 4 || len(p.Characters) != 2 || len(p.Linked) != 1 || p.Linked[0] != (store.PersonParty{ID: ids.handed, GameID: "73"}) {
+	if len(p.Parties) != 4 || len(p.Characters) != 1 || len(p.Linked) != 1 || p.Linked[0].ID != ids.handed || p.Linked[0].GameID != "73" {
 		t.Fatalf("found %+v", p)
 	}
 	out, err := json.Marshal(p.Rows)
@@ -233,4 +246,20 @@ func TestForget_PartyLinkedSinceTheListIsKept(t *testing.T) {
 	if m, err := st.GetMeta(ctx, ids.own); err != nil || m.LetsRollGameID != "75" {
 		t.Fatalf("the linked party: %+v, %v", m, err)
 	}
+}
+
+// A linked party is hidden only to be erased: its stored GM can't bring it back.
+func TestRestore_RefusesALinkedParty(t *testing.T) {
+	mem, ids := twoPeople(t)
+	st, now := store.New(mem, "t"), time.Now()
+	if _, err := st.SetDeleted(context.Background(), ids.taken, &now, func(model.PartyMeta) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	asUser(t, "bob-sub", nil, func(t *testing.T) {
+		r := stubRouter(t, mem)
+		want(t, do(t, r, http.MethodPost, "/api/party/parties/"+ids.taken+"/restore", ""), http.StatusNotFound, "restore")
+		if b := do(t, r, http.MethodGet, "/api/party/parties?deleted=true", "").Body.String(); strings.Contains(b, ids.taken) {
+			t.Fatalf("offered for restore: %s", b)
+		}
+	})
 }
