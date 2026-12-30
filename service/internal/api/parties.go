@@ -402,7 +402,7 @@ func (h *handler) restoreParty(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m, err := h.cfg.Store.SetDeleted(r.Context(), chi.URLParam(r, "gameID"), nil, func(m model.PartyMeta) error {
-		if sub == "" || m.GMSub != sub || m.DeletedAt == nil || !now.Before(m.DeletedAt.Add(store.PurgeAfter)) {
+		if sub == "" || m.GMSub != sub || m.LetsRollGameID != "" || m.DeletedAt == nil || !now.Before(m.DeletedAt.Add(store.PurgeAfter)) {
 			return errNotRestoring
 		}
 		if n >= h.cfg.partyCap() {

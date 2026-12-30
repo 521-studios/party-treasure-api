@@ -62,6 +62,13 @@ func (s *Store) PurgeParty(ctx context.Context, d PurgeDue, now time.Time) (Purg
 			"pk": &types.AttributeValueMemberS{Value: purgePK}, "sk": &types.AttributeValueMemberS{Value: d.sk},
 		})
 	}
+	return s.erase(ctx, d, m)
+}
+
+// erase removes a party and everything that points at it, in the order above.
+// m is its META; the zero value for a party that has none.
+func (s *Store) erase(ctx context.Context, d PurgeDue, m model.PartyMeta) (PurgeCounts, error) {
+	n := PurgeCounts{}
 	rows, err := s.queryPrefix(ctx, d.PartyID, "")
 	if err != nil {
 		return n, err
@@ -111,6 +118,12 @@ func (s *Store) PurgeParty(ctx context.Context, d PurgeDue, now time.Time) (Purg
 			}
 		}
 	}
+	if m.LetsRollGameID != "" { // only a forgotten person's party can be linked (forget.go)
+		if err := s.deleteRow(ctx, gameKey(m.LetsRollGameID)); err != nil {
+			return n, err
+		}
+		n["GAME"]++
+	}
 	for _, r := range rows {
 		sk := r["sk"].(*types.AttributeValueMemberS).Value
 		if sk == metaSK {
@@ -127,6 +140,9 @@ func (s *Store) PurgeParty(ctx context.Context, d PurgeDue, now time.Time) (Purg
 			return n, err
 		}
 		n[metaSK]++
+	}
+	if d.sk == "" { // never hidden, so never queued
+		return n, nil
 	}
 	return n, s.deleteRow(ctx, map[string]types.AttributeValue{
 		"pk": &types.AttributeValueMemberS{Value: purgePK}, "sk": &types.AttributeValueMemberS{Value: d.sk},
