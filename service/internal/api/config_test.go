@@ -112,7 +112,6 @@ func TestGameSource(t *testing.T) {
 	}
 }
 
-// Invites go to the issuer, with PT's own token for that one scope.
 func TestInviter(t *testing.T) {
 	var got []string
 	var issuer *httptest.Server

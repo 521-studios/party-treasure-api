@@ -374,6 +374,10 @@ func TestInUse_RealRouterNeedsAServiceToken(t *testing.T) {
 	}
 	// The ways in are open to people without the app, not to people who aren't signed in.
 	for _, path := range []string{"access", "invites/lookup", "invites/claim"} {
-		want(t, do(t, r, http.MethodPost, "/api/party/"+path, `{}`), http.StatusUnauthorized, path)
+		rec := do(t, r, http.MethodPost, "/api/party/"+path, `{}`)
+		want(t, rec, http.StatusUnauthorized, path)
+		if !strings.Contains(rec.Body.String(), "missing bearer token") { // the middleware's words, not the handler's
+			t.Errorf("%s isn't behind the bearer check: %s", path, rec.Body)
+		}
 	}
 }
