@@ -225,21 +225,25 @@ func (h *handler) claimInvite(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Only someone the app is closed to needs the invite call, before the claim:
+	// if it fails, the link and the character are still there to try again with.
+	if !hasApp(r.Context()) {
+		if in.CharacterID != "" {
+			if _, _, err := h.cfg.Store.Claimable(r.Context(), meta.ID, in.CharacterID, sub); writeClaimError(w, r, err) {
+				return
+			}
+		}
+		if !h.letIn(w, r, meta.GMSub) {
+			return
+		}
+	}
 	var err error
 	if in.CharacterID != "" {
 		c, err = h.cfg.Store.ClaimCharacter(r.Context(), meta.ID, in.CharacterID, sub)
 	} else {
 		c, created, err = h.cfg.Store.AddOwnCharacter(r.Context(), meta.ID, c)
 	}
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		writeJSON(w, http.StatusNotFound, errBody("no such character"))
-		return
-	case errors.Is(err, store.ErrConflict):
-		writeJSON(w, http.StatusConflict, errBody("that character is someone else's, or changed; reload and retry"))
-		return
-	case err != nil:
-		internalError(w, r, "could not join the party", err)
+	if writeClaimError(w, r, err) {
 		return
 	}
 	code := http.StatusOK

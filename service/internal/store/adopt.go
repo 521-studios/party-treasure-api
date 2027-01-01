@@ -52,6 +52,16 @@ func (s *Store) HasPartyData(ctx context.Context, partyID string) (bool, error) 
 	return len(out.Items) > 0, nil
 }
 
+// GameInUse reports whether a lets-roll game has anything here: a party linked to
+// it, or any row of its own. Opening a game's page writes none.
+func (s *Store) GameInUse(ctx context.Context, gameID string) (bool, error) {
+	_, err := s.AdoptedParty(ctx, gameID)
+	if errors.Is(err, ErrNotFound) {
+		return s.HasPartyData(ctx, gameID)
+	}
+	return err == nil, err
+}
+
 // Adoption is what one Adopt transaction writes. Old and OldCharacters are the
 // rows as read: the write requires them unchanged.
 type Adoption struct {

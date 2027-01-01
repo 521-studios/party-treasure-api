@@ -122,12 +122,16 @@ func partyRoutes(h *handler) http.Handler {
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			ctx := auth.WithSubject(auth.WithRawToken(req.Context(), "user-bearer"), testSub)
+			ctx = auth.WithAccess(ctx, testAccess)
 			next.ServeHTTP(w, req.WithContext(ctx))
 		})
 	})
 	h.routes(r, func(next http.Handler) http.Handler { return next })
 	return r
 }
+
+// testAccess is the caller's token's view of the apps; access_test.go closes it.
+var testAccess = auth.Access{Apps: []string{appName}, OwnPage: true}
 
 // gmServer returns a lets-roll stub reporting the given GM status, or a raw status
 // code when statusCode != 0.

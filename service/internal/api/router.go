@@ -23,6 +23,9 @@ type Config struct {
 	LetsRoll *letsroll.Client // creates games; also answers Games when that is nil
 	Games    GameSource       // who is in a game: membership-service (MEMBERSHIP=true)
 
+	// Invited lets someone into the app while it's closed to strangers (04mpl.8).
+	Invited Inviter
+
 	// ServiceReleaseRoleARN is the IAM role ARN allowed to POST /releases as a
 	// trusted service (encounter-builder-api), authorized by its SigV4 caller
 	// identity instead of a GM bearer. Empty disables the service-release path.
@@ -49,8 +52,8 @@ func NewRouter(cfg Config) *chi.Mux {
 	if cfg.Auth == nil {
 		panic("api: NewRouter requires a non-nil Auth verifier")
 	}
-	if cfg.Store == nil || cfg.LetsRoll == nil {
-		panic("api: NewRouter requires a non-nil Store and LetsRoll client")
+	if cfg.Store == nil || cfg.LetsRoll == nil || cfg.Invited == nil {
+		panic("api: NewRouter requires a non-nil Store, LetsRoll client and Inviter")
 	}
 	h := &handler{cfg: cfg}
 
@@ -68,6 +71,9 @@ func NewRouter(cfg Config) *chi.Mux {
 	// so cfg.Auth.Middleware would 401 it before its identity is ever checked.
 	// requireReleaseAuth does the bearer verification itself on the GM fall-through.
 	h.routes(r, cfg.Auth.Middleware)
+	// Let's Roll's server only (admin-app.md §3.3), with a service token for us.
+	r.With(cfg.Auth.ServiceMiddleware(appName+"-"+cfg.Env+"-svc", "pt:game-use")).
+		Get("/api/party/games/{gameID}/in-use", h.gameInUse)
 	return r
 }
 
@@ -81,6 +87,15 @@ func (h *handler) routes(r chi.Router, bearer func(http.Handler) http.Handler) {
 	// Everything below requires a valid lets-roll OIDC bearer token.
 	r.Group(func(r chi.Router) {
 		r.Use(bearer)
+		// Open to someone the app is closed to: the ways in.
+		r.Post("/api/party/access", h.postAccess)
+		// Invite links: the token rides in the body so it never reaches a log.
+		r.Post("/api/party/invites/lookup", h.lookupInvite)
+		r.Post("/api/party/invites/claim", h.claimInvite)
+	})
+
+	r.Group(func(r chi.Router) {
+		r.Use(bearer, requireOpen)
 		r.Get("/api/party/me", h.me)
 
 		// Stub parties (no Let's Roll game): anyone signed in may start one.
@@ -88,9 +103,6 @@ func (h *handler) routes(r chi.Router, bearer func(http.Handler) http.Handler) {
 		r.Get("/api/party/parties", h.listParties)
 		// The caller's Let's Roll games (6gju.15).
 		r.Get("/api/party/games", h.listGames)
-		// Invite links: the token rides in the body so it never reaches a log.
-		r.Post("/api/party/invites/lookup", h.lookupInvite)
-		r.Post("/api/party/invites/claim", h.claimInvite)
 
 		// {gameID} is the party id: a lets-roll game id (legacy/linked) or a stub's.
 		r.Route("/api/party/parties/{gameID}", func(r chi.Router) {

@@ -1,0 +1,180 @@
+package api
+
+// Party Treasure while it's closed to strangers (521-architect admin-app.md §3,
+// 04mpl.8): a user's token lists the apps they can see, and without this one every
+// route is a 403 not_open. Two ways in, each ending in one call to auth-service: a
+// party's invite link (invites.go), and being a player in a Let's Roll game that
+// uses Party Treasure.
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/521studios/party-treasure-api/internal/auth"
+	"github.com/521studios/party-treasure-api/internal/invited"
+	"github.com/521studios/party-treasure-api/internal/letsroll"
+	"github.com/521studios/party-treasure-api/internal/store"
+	"github.com/go-chi/chi/v5"
+)
+
+const appName = "party-treasure"
+
+// Inviter lets sub into the app because by invited them: invited.Client.
+type Inviter interface {
+	Invite(ctx context.Context, sub, by string) error
+}
+
+func hasApp(ctx context.Context) bool { return auth.AccessFrom(ctx).Has(appName) }
+
+func writeNotOpen(w http.ResponseWriter) {
+	writeJSON(w, http.StatusForbidden, map[string]string{"error": "not_open", "app": appName})
+}
+
+// requireOpen refuses a user whose token doesn't list this app.
+func requireOpen(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !hasApp(r.Context()) {
+			writeNotOpen(w)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// letIn makes the call for a caller who lacks the app. false means a response was
+// written. Nobody gets in from a script, or while someone acts as them.
+func (h *handler) letIn(w http.ResponseWriter, r *http.Request, by string) bool {
+	ctx := r.Context()
+	if !auth.AccessFrom(ctx).OwnPage {
+		writeNotOpen(w)
+		return false
+	}
+	err := h.cfg.Invited.Invite(ctx, auth.Subject(ctx), by)
+	var no *invited.Refused
+	switch {
+	case err == nil:
+		return true
+	case errors.As(err, &no):
+		slog.InfoContext(ctx, "invite refused", "reason", no.Reason)
+		writeJSON(w, http.StatusForbidden, errBody("invite_refused"))
+	default:
+		slog.ErrorContext(ctx, "invite call failed", "error", err)
+		writeJSON(w, http.StatusServiceUnavailable, errBody("invite_failed"))
+	}
+	return false
+}
+
+// accessTimeout leaves the answer time to get out before the Lambda's 30 s.
+const accessTimeout = 20 * time.Second
+
+// postAccess is what the page asks before it says "isn't open to your account yet":
+// is the caller a player in a Let's Roll game that uses Party Treasure? If so they're
+// let in, invited by its GM. {"access": "yes" | "no" | "refused"}, about the caller
+// only; every no is the same. A 503 means not known: could_not_check, or invite_failed.
+func (h *handler) postAccess(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), accessTimeout)
+	defer cancel()
+	answer := func(a string) { writeJSON(w, http.StatusOK, map[string]string{"access": a}) }
+	if hasApp(ctx) {
+		answer("yes")
+		return
+	}
+	if !auth.AccessFrom(ctx).OwnPage {
+		answer("no")
+		return
+	}
+	failed := func(code string, err error) {
+		slog.ErrorContext(ctx, "access check failed", "code", code, "error", err)
+		writeJSON(w, http.StatusServiceUnavailable, errBody(code))
+	}
+	u := caller(ctx)
+	games, err := h.games().ListGames(ctx, u) // unarchived only
+	if err != nil {
+		failed("could_not_check", err)
+		return
+	}
+	asked := map[string]bool{} // GMs who were refused
+	for _, g := range games {
+		if g.AmGM {
+			continue
+		}
+		id := strconv.Itoa(g.ID)
+		used, err := h.cfg.Store.GameInUse(ctx, id)
+		if err != nil {
+			failed("could_not_check", err)
+			return
+		}
+		if !used {
+			continue
+		}
+		g, err := h.games().FetchGame(ctx, u, id)
+		if errors.Is(err, letsroll.ErrForbidden) || (err == nil && g.AmGM) {
+			continue // it changed since the list
+		}
+		if err == nil && g.GMSub == "" {
+			err = errors.New("the game's answer names no GM")
+		}
+		if err != nil {
+			failed("could_not_check", err)
+			return
+		}
+		if asked[g.GMSub] {
+			continue
+		}
+		asked[g.GMSub] = true
+		err = h.cfg.Invited.Invite(ctx, u.Subject, g.GMSub)
+		var no *invited.Refused
+		if err == nil {
+			answer("yes")
+			return
+		}
+		if !errors.As(err, &no) {
+			failed("invite_failed", err)
+			return
+		}
+		slog.InfoContext(ctx, "invite refused", "game", id, "reason", no.Reason)
+		if no.AnyInviter() {
+			break
+		}
+	}
+	if len(asked) > 0 {
+		answer("refused")
+		return
+	}
+	answer("no")
+}
+
+// gameInUse tells Let's Roll's server whether a game uses Party Treasure, so its
+// menu can show a player the way here. Nothing else about the game.
+func (h *handler) gameInUse(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "gameID")
+	if !gameIDRe.MatchString(id) {
+		writeJSON(w, http.StatusBadRequest, errBody("not a Let's Roll game id"))
+		return
+	}
+	used, err := h.cfg.Store.GameInUse(r.Context(), id)
+	if err != nil {
+		internalError(w, r, "could not read the game's party", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"in_use": used})
+}
+
+// writeClaimError writes why a claim failed, or can't work, and reports whether it did.
+func writeClaimError(w http.ResponseWriter, r *http.Request, err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, store.ErrNotFound):
+		writeJSON(w, http.StatusNotFound, errBody("no such character"))
+	case errors.Is(err, store.ErrConflict):
+		writeJSON(w, http.StatusConflict, errBody("that character is someone else's, or changed; reload and retry"))
+	default:
+		internalError(w, r, "could not join the party", err)
+	}
+	return true
+}

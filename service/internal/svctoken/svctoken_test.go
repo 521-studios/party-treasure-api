@@ -102,3 +102,20 @@ func TestToken_WaiterHonoursContext(t *testing.T) {
 		t.Fatalf("waited %v", d)
 	}
 }
+
+func TestDrop(t *testing.T) {
+	s := New("https://issuer.test", "c", "x", "apps:invite")
+	s.tok = "new"
+	if err := s.Drop(context.Background(), "old"); err != nil || s.tok != "new" {
+		t.Fatalf("a newer token went too: %q %v", s.tok, err)
+	}
+	if err := s.Drop(context.Background(), "new"); err != nil || s.tok != "" {
+		t.Fatalf("kept %q %v", s.tok, err)
+	}
+	s.sem <- struct{}{} // a fetch is running
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := s.Drop(ctx, "new"); err == nil {
+		t.Fatal("didn't give up with its request")
+	}
+}

@@ -31,7 +31,7 @@ func TestRouter_ProtectedRoutesRequireToken(t *testing.T) {
 		t.Fatalf("NewVerifier: %v", err)
 	}
 	st, lr := testDeps()
-	r := NewRouter(Config{Auth: v, Env: "test", Store: st, LetsRoll: lr})
+	r := NewRouter(Config{Auth: v, Env: "test", Store: st, LetsRoll: lr, Invited: &fakeInviter{}})
 
 	cases := map[string]struct {
 		method, path string

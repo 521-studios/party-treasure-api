@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/521studios/party-treasure-api/internal/auth"
+	"github.com/521studios/party-treasure-api/internal/invited"
 	"github.com/521studios/party-treasure-api/internal/letsroll"
 	"github.com/521studios/party-treasure-api/internal/membership"
 	"github.com/521studios/party-treasure-api/internal/store"
@@ -79,11 +80,14 @@ func BuildConfig(ctx context.Context, envDefault string) (Config, error) {
 	}
 
 	return Config{
-		Auth:                  verifier,
-		Env:                   env,
-		Store:                 store.New(dynamodb.NewFromConfig(awsCfg), table),
-		LetsRoll:              lr,
-		Games:                 gameSource(secrets, os.Getenv("MEMBERSHIP"), lr, lrURL, issuer, env),
+		Auth:     verifier,
+		Env:      env,
+		Store:    store.New(dynamodb.NewFromConfig(awsCfg), table),
+		LetsRoll: lr,
+		Games:    gameSource(secrets, os.Getenv("MEMBERSHIP"), lr, lrURL, issuer, env),
+		Invited: invited.New(issuer, svctoken.NewLazy(issuer, "apps:invite", func(ctx context.Context) (string, string, error) {
+			return clientCredentials(ctx, secrets, env)
+		})),
 		ServiceReleaseRoleARN: os.Getenv("RELEASE_SERVICE_ROLE_ARN"), // empty = service-release path disabled
 		PartyCap:              partyCap,
 	}, nil

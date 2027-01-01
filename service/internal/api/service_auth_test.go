@@ -158,6 +158,7 @@ func TestRouter_ServiceReleaseNeedsNoBearer(t *testing.T) {
 		Env:                   "test",
 		Store:                 store.New(newMem(), "t"),
 		LetsRoll:              letsroll.New(srv.URL),
+		Invited:               &fakeInviter{},
 		ServiceReleaseRoleARN: cfgRole,
 	})
 	rec := doWithIAM(t, r, http.MethodPost, relPath, okCaller,
@@ -235,7 +236,7 @@ func TestServiceGM(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{Auth: v, Env: "test", Store: st, LetsRoll: letsroll.New("http://127.0.0.1:1"), ServiceReleaseRoleARN: cfgRole}
+	cfg := Config{Auth: v, Env: "test", Store: st, Invited: &fakeInviter{}, LetsRoll: letsroll.New("http://127.0.0.1:1"), ServiceReleaseRoleARN: cfgRole}
 	r := NewRouter(cfg)
 	ask := func(id, query, caller string) *httptest.ResponseRecorder {
 		path := "/api/party/parties/" + id + "/gm"
