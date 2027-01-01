@@ -52,7 +52,8 @@ func requireOpen(next http.Handler) http.Handler {
 // first, so it doesn't use up one of the GM's invites. false means a response was
 // written. Nobody gets in from a script, or while someone acts as them.
 func (h *handler) letIn(w http.ResponseWriter, r *http.Request, party model.PartyMeta, charID string) bool {
-	ctx := r.Context()
+	ctx, cancel := context.WithTimeout(r.Context(), accessTimeout)
+	defer cancel()
 	if !auth.AccessFrom(ctx).OwnPage {
 		writeNotOpen(w)
 		return false

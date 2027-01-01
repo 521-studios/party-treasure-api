@@ -18,7 +18,14 @@ type fakeTokens struct {
 func (f *fakeTokens) Token(context.Context) (string, error) {
 	return []string{"old", "new", "newer"}[f.n], f.err
 }
-func (f *fakeTokens) Drop(context.Context, string) error { f.n++; return nil }
+
+// Drop forgets the token only if it's the one in use, as svctoken does.
+func (f *fakeTokens) Drop(ctx context.Context, tok string) error {
+	if now, _ := f.Token(ctx); now == tok {
+		f.n++
+	}
+	return nil
+}
 
 func TestInvite(t *testing.T) {
 	for _, tc := range []struct {

@@ -34,7 +34,7 @@ variable "oidc_audience" {
 }
 
 variable "membership" {
-  description = "\"true\" asks membership-service who is in a lets-roll game (6gju.15). Anything else asks lets-roll's /api/v1; switching back loses nothing."
+  description = "\"true\" asks membership-service who is in a lets-roll game (6gju.15). Anything else asks lets-roll's /api/v1; then a game's players who lack Party Treasure can't be let in."
   type        = string
   default     = "false"
 }

@@ -38,11 +38,15 @@ var (
 
 // fakeInviter is auth-service: it answers by inviter, nil if unlisted.
 type fakeInviter struct {
-	by    map[string]error
-	calls []string
+	by      map[string]error
+	calls   []string
+	endless bool // called with no time limit
 }
 
-func (f *fakeInviter) Invite(_ context.Context, sub, by string) error {
+func (f *fakeInviter) Invite(ctx context.Context, sub, by string) error {
+	if _, ok := ctx.Deadline(); !ok {
+		f.endless = true
+	}
 	f.calls = append(f.calls, sub+" by "+by)
 	return f.by[by]
 }
@@ -177,8 +181,8 @@ func TestClaimInvite_LetsInFirst(t *testing.T) {
 			t.Fatalf("an invite was spent on a taken character: %v", inv.calls)
 		}
 		want(t, claim(`"name":"Quill","client_ulid":"Q"`), http.StatusCreated, "make own")
-		if len(inv.calls) != 1 {
-			t.Fatalf("calls %v", inv.calls)
+		if len(inv.calls) != 1 || inv.endless {
+			t.Fatalf("calls %v, endless %v", inv.calls, inv.endless)
 		}
 		// With the app, nobody asks, and a script may join as today.
 		inv.calls = nil
@@ -243,8 +247,8 @@ func TestPostAccess(t *testing.T) {
 			if got := strings.TrimSpace(rec.Body.String()); got != `{"`+key+`":"`+tc.want+`"}` {
 				t.Errorf("answer %s, want %s", got, tc.want)
 			}
-			if got := strings.Join(inv.calls, ","); got != tc.calls {
-				t.Errorf("calls %q, want %q", got, tc.calls)
+			if got := strings.Join(inv.calls, ","); got != tc.calls || inv.endless {
+				t.Errorf("calls %q, want %q; endless %v", got, tc.calls, inv.endless)
 			}
 			for _, id := range g.fetched {
 				if id == "1" || id == "2" {
@@ -367,5 +371,9 @@ func TestInUse_RealRouterNeedsAServiceToken(t *testing.T) {
 		if rec.Code != c.want {
 			t.Errorf("aud %s in %s = %d %s, want %d", c.aud, c.header, rec.Code, rec.Body, c.want)
 		}
+	}
+	// The ways in are open to people without the app, not to people who aren't signed in.
+	for _, path := range []string{"access", "invites/lookup", "invites/claim"} {
+		want(t, do(t, r, http.MethodPost, "/api/party/"+path, `{}`), http.StatusUnauthorized, path)
 	}
 }

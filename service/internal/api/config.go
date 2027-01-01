@@ -80,28 +80,33 @@ func BuildConfig(ctx context.Context, envDefault string) (Config, error) {
 	}
 
 	return Config{
-		Auth:     verifier,
-		Env:      env,
-		Store:    store.New(dynamodb.NewFromConfig(awsCfg), table),
-		LetsRoll: lr,
-		Games:    gameSource(secrets, os.Getenv("MEMBERSHIP"), lr, lrURL, issuer, env),
-		Invited: invited.New(issuer, svctoken.NewLazy(issuer, "apps:invite", func(ctx context.Context) (string, string, error) {
-			return clientCredentials(ctx, secrets, env)
-		})),
+		Auth:                  verifier,
+		Env:                   env,
+		Store:                 store.New(dynamodb.NewFromConfig(awsCfg), table),
+		LetsRoll:              lr,
+		Games:                 gameSource(secrets, os.Getenv("MEMBERSHIP"), lr, lrURL, issuer, env),
+		Invited:               inviter(secrets, issuer, env),
 		ServiceReleaseRoleARN: os.Getenv("RELEASE_SERVICE_ROLE_ARN"), // empty = service-release path disabled
 		PartyCap:              partyCap,
 	}, nil
 }
 
 // gameSource picks who is asked about games (6gju.15): membership-service when
-// setting is "true", else lets-roll. Both are on lets-roll's host, and switching
-// back loses nothing. While its secret can't be read every game check is a 502, and
+// setting is "true", else lets-roll. Both are on lets-roll's host. lets-roll doesn't name
+// a game's GM, so with it POST /access can't let a game's players in (503). While its secret can't be read every game check is a 502, and
 // parties with no game still work.
 func gameSource(sm secretGetter, setting string, lr *letsroll.Client, lrURL, issuer, env string) GameSource {
 	if setting != "true" {
 		return lr
 	}
 	return membership.New(lrURL, svctoken.NewLazy(issuer, "mem:read", func(ctx context.Context) (string, string, error) {
+		return clientCredentials(ctx, sm, env)
+	}))
+}
+
+// inviter asks auth-service, which is the issuer, to let people in.
+func inviter(sm secretGetter, issuer, env string) *invited.Client {
+	return invited.New(issuer, svctoken.NewLazy(issuer, "apps:invite", func(ctx context.Context) (string, string, error) {
 		return clientCredentials(ctx, sm, env)
 	}))
 }
