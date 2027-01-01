@@ -87,65 +87,69 @@ func (h *handler) postAccess(w http.ResponseWriter, r *http.Request) {
 		answer("no")
 		return
 	}
-	failed := func(code string, err error) {
+	access, code, err := h.letInByGame(ctx)
+	if err != nil {
 		slog.ErrorContext(ctx, "access check failed", "code", code, "error", err)
 		writeJSON(w, http.StatusServiceUnavailable, errBody(code))
+		return
 	}
+	answer(access)
+}
+
+// letInByGame is postAccess's answer, or what failed and why. A GM who can't let the
+// caller in doesn't stop another game's GM from doing it.
+func (h *handler) letInByGame(ctx context.Context) (access, code string, err error) {
 	u := caller(ctx)
 	games, err := h.games().ListGames(ctx, u) // unarchived only
 	if err != nil {
-		failed("could_not_check", err)
-		return
+		return "", "could_not_check", err
 	}
-	asked := map[string]bool{} // GMs who were refused
+	access = "no"
+	asked := map[string]bool{}
 	for _, g := range games {
-		if g.AmGM {
-			continue
-		}
-		id := strconv.Itoa(g.ID)
-		used, err := h.cfg.Store.GameInUse(ctx, id)
+		gm, err := h.gameInviter(ctx, u, g)
 		if err != nil {
-			failed("could_not_check", err)
-			return
+			return "", "could_not_check", err
 		}
-		if !used {
+		if gm == "" || asked[gm] {
 			continue
 		}
-		g, err := h.games().FetchGame(ctx, u, id)
-		if errors.Is(err, letsroll.ErrForbidden) || (err == nil && g.AmGM) {
-			continue // it changed since the list
-		}
-		if err == nil && g.GMSub == "" {
-			err = errors.New("the game's answer names no GM")
-		}
-		if err != nil {
-			failed("could_not_check", err)
-			return
-		}
-		if asked[g.GMSub] {
-			continue
-		}
-		asked[g.GMSub] = true
-		err = h.cfg.Invited.Invite(ctx, u.Subject, g.GMSub)
-		var no *invited.Refused
+		asked[gm] = true
+		err = h.cfg.Invited.Invite(ctx, u.Subject, gm)
 		if err == nil {
-			answer("yes")
-			return
+			return "yes", "", nil
 		}
+		var no *invited.Refused
 		if !errors.As(err, &no) {
-			failed("invite_failed", err)
-			return
+			return "", "invite_failed", err
 		}
-		slog.InfoContext(ctx, "invite refused", "game", id, "reason", no.Reason)
+		slog.InfoContext(ctx, "invite refused", "game", g.ID, "reason", no.Reason)
+		access = "refused"
 		if no.AnyInviter() {
 			break
 		}
 	}
-	if len(asked) > 0 {
-		answer("refused")
-		return
+	return access, "", nil
+}
+
+// gameInviter is the GM who lets u in because u plays in g, or "" when g gives no way
+// in: u runs it, it doesn't use Party Treasure, or u has left it since it was listed.
+func (h *handler) gameInviter(ctx context.Context, u letsroll.User, g letsroll.Game) (string, error) {
+	if g.AmGM {
+		return "", nil
 	}
-	answer("no")
+	id := strconv.Itoa(g.ID)
+	if used, err := h.cfg.Store.GameInUse(ctx, id); err != nil || !used {
+		return "", err
+	}
+	g, err := h.games().FetchGame(ctx, u, id)
+	switch {
+	case errors.Is(err, letsroll.ErrForbidden) || (err == nil && g.AmGM):
+		return "", nil
+	case err == nil && g.GMSub == "":
+		return "", errors.New("the game's answer names no GM")
+	}
+	return g.GMSub, err
 }
 
 // gameInUse tells Let's Roll's server whether a game uses Party Treasure, so its
