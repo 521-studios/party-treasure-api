@@ -225,17 +225,8 @@ func (h *handler) claimInvite(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Only someone the app is closed to needs the invite call, before the claim:
-	// if it fails, the link and the character are still there to try again with.
-	if !hasApp(r.Context()) {
-		if in.CharacterID != "" {
-			if _, _, err := h.cfg.Store.Claimable(r.Context(), meta.ID, in.CharacterID, sub); writeClaimError(w, r, err) {
-				return
-			}
-		}
-		if !h.letIn(w, r, meta.GMSub) {
-			return
-		}
+	if !hasApp(r.Context()) && !h.letIn(w, r, meta, in.CharacterID) {
+		return
 	}
 	var err error
 	if in.CharacterID != "" {

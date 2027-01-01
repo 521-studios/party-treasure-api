@@ -17,6 +17,7 @@ import (
 	"github.com/521studios/party-treasure-api/internal/auth"
 	"github.com/521studios/party-treasure-api/internal/invited"
 	"github.com/521studios/party-treasure-api/internal/letsroll"
+	"github.com/521studios/party-treasure-api/internal/model"
 	"github.com/521studios/party-treasure-api/internal/store"
 	"github.com/go-chi/chi/v5"
 )
@@ -45,15 +46,24 @@ func requireOpen(next http.Handler) http.Handler {
 	})
 }
 
-// letIn makes the call for a caller who lacks the app. false means a response was
+// letIn lets in a caller who lacks the app and is claiming charID ("" = making their
+// own) through party's link. It comes before the claim: if it fails, the link and the
+// character are still there to try again with. A character they can't have is refused
+// first, so it doesn't use up one of the GM's invites. false means a response was
 // written. Nobody gets in from a script, or while someone acts as them.
-func (h *handler) letIn(w http.ResponseWriter, r *http.Request, by string) bool {
+func (h *handler) letIn(w http.ResponseWriter, r *http.Request, party model.PartyMeta, charID string) bool {
 	ctx := r.Context()
 	if !auth.AccessFrom(ctx).OwnPage {
 		writeNotOpen(w)
 		return false
 	}
-	err := h.cfg.Invited.Invite(ctx, auth.Subject(ctx), by)
+	sub := auth.Subject(ctx)
+	if charID != "" {
+		if _, _, err := h.cfg.Store.Claimable(ctx, party.ID, charID, sub); writeClaimError(w, r, err) {
+			return false
+		}
+	}
+	err := h.cfg.Invited.Invite(ctx, sub, party.GMSub)
 	var no *invited.Refused
 	switch {
 	case err == nil:
