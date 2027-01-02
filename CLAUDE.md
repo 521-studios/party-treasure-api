@@ -1,8 +1,10 @@
 # party-treasure-api
 
 Go Lambda backend for Party Treasure, part of the 521 cluster. Serves
-`/api/party/*`; authenticates via lets-roll's OIDC provider and stores a party's
+`/api/party/*`; authenticates via auth-service (OIDC) and stores a party's
 held items + coin ledger in DynamoDB. Sibling of `encounter-builder-api`.
+
+New here? party-treasure-web `docs/LANE.md` covers both repos: releases and the way back, decisions, traps.
 
 ## Layout
 ```
@@ -27,7 +29,7 @@ party-treasure-api/
 
 ## Auth
 Same seam as encounter-builder-api: every non-health route requires a valid
-lets-roll OIDC bearer. `internal/auth` verifies RS256 + `iss` + `exp` + (optional)
+auth-service OIDC bearer. `internal/auth` verifies RS256 + `iss` + `exp` + (optional)
 `aud` offline against the cached JWKS; the verified `sub` is on the request
 context. Campaign authZ asks who is in the game (`handler.games()`, one `GameSource`):
 membership-service on behalf of the verified `sub`, with PT's `mem:read` service token, when
