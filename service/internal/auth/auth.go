@@ -16,6 +16,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,6 +30,7 @@ const (
 	subjectKey  ctxKey = "oidc.subject"
 	tokenKey    ctxKey = "oidc.token"
 	rawTokenKey ctxKey = "oidc.raw"
+	accessKey   ctxKey = "oidc.access"
 )
 
 // Config configures a Verifier.
@@ -297,10 +299,9 @@ func fetchJWKS(ctx context.Context, client *http.Client, url string) (jwk.Set, e
 	return jwk.ParseReader(resp.Body)
 }
 
-// Verify parses and validates a raw bearer token, enforcing signature (against
-// the current JWKS), issuer, expiry, and — when configured — audience: the SPA's
-// Audience or the APIAudience.
-func (v *Verifier) Verify(ctx context.Context, raw string) (jwt.Token, error) {
+// parse checks what every token needs: signature (against the current JWKS), issuer
+// and expiry, and that it isn't an ID token. The audience is the caller's to check.
+func (v *Verifier) parse(ctx context.Context, raw string) (jwt.Token, error) {
 	set, err := v.keys(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errNoKeys, err)
@@ -319,6 +320,16 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (jwt.Token, error) {
 	// sign-out URL (id_token_hint), so it must not work as a bearer. lets-roll's rule too.
 	if _, ok := tok.Get("azp"); ok {
 		return nil, errors.New("auth: an ID token is not a bearer token")
+	}
+	return tok, nil
+}
+
+// Verify parses and validates a user's raw bearer token: parse, and — when
+// configured — audience: the SPA's Audience or the APIAudience.
+func (v *Verifier) Verify(ctx context.Context, raw string) (jwt.Token, error) {
+	tok, err := v.parse(ctx, raw)
+	if err != nil {
+		return nil, err
 	}
 	if v.audience != "" && !hasAud(tok, v.audience) && !v.isAPIToken(tok) {
 		return nil, fmt.Errorf("auth: aud %v not accepted", tok.Audience())
@@ -412,8 +423,93 @@ func (v *Verifier) Middleware(next http.Handler) http.Handler {
 		ctx := context.WithValue(r.Context(), subjectKey, tok.Subject())
 		ctx = context.WithValue(ctx, tokenKey, tok)
 		ctx = WithRawToken(ctx, raw)
+		_, acting := tok.Get("act")
+		ctx = WithAccess(ctx, Access{Apps: appsClaim(tok), OwnPage: !acting && !v.isAPIToken(tok)})
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// Access is what a user's token says about the 521 apps (admin-app.md §2). The zero
+// value sees none.
+type Access struct {
+	Apps    []string
+	OwnPage bool // the person's own sign-in on our page: not a script's token, nor someone acting as them
+}
+
+// Has reports whether the token lists app.
+func (a Access) Has(app string) bool { return slices.Contains(a.Apps, app) }
+
+// AccessFrom returns what Middleware read from the token.
+func AccessFrom(ctx context.Context) Access {
+	a, _ := ctx.Value(accessKey).(Access)
+	return a
+}
+
+// WithAccess seeds what Middleware sets (for tests).
+func WithAccess(ctx context.Context, a Access) context.Context {
+	return context.WithValue(ctx, accessKey, a)
+}
+
+// appsClaim reads the apps claim; a missing or malformed one is an empty list.
+func appsClaim(tok jwt.Token) []string {
+	v, _ := tok.Get("apps")
+	list, _ := v.([]interface{})
+	var out []string
+	for _, a := range list {
+		if s, ok := a.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// ServiceTokenHeader carries another service's token. A user's never rides here.
+const ServiceTokenHeader = "X-Service-Token"
+
+// maxServiceTTL caps a service token's life: auth-service mints them for 5 minutes,
+// plus the skew allowed on exp.
+const maxServiceTTL = 5*time.Minute + 30*time.Second
+
+// ServiceMiddleware admits only a service token for exactly audience, with scope.
+// Fails closed. Adapted from encounter-builder-api's; Subject stays "", since the
+// token's sub is a client, not a user.
+func (v *Verifier) ServiceMiddleware(audience, scope string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw := strings.TrimSpace(r.Header.Get(ServiceTokenHeader))
+			if raw == "" {
+				writeUnauthorized(w, "missing service token")
+				return
+			}
+			tok, err := v.parse(r.Context(), raw)
+			if err == nil {
+				err = checkService(tok, audience, scope)
+			}
+			if err != nil {
+				slog.Warn("auth: service token rejected", "err", err)
+				writeRejected(w, err, "invalid service token")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func checkService(tok jwt.Token, audience, scope string) error {
+	_, acting := tok.Get("act")
+	switch aud := tok.Audience(); {
+	case len(aud) != 1 || aud[0] != audience:
+		return fmt.Errorf("auth: service token aud %v", aud)
+	case acting:
+		return errors.New("auth: a user's token is not a service token")
+	case tok.Expiration().IsZero(): // jwx accepts a token with no exp
+		return errors.New("auth: service token has no exp")
+	case time.Until(tok.Expiration()) > maxServiceTTL:
+		return errors.New("auth: service token lives longer than 5 minutes")
+	case !hasScope(tok, scope):
+		return fmt.Errorf("auth: service token lacks scope %q", scope)
+	}
+	return nil
 }
 
 func bearerToken(r *http.Request) string {

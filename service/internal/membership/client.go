@@ -44,6 +44,7 @@ type game struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
 	AmGM       bool   `json:"am_gm"`
+	GMSub      string `json:"gm_sub"` // one game's answer only, not the list's
 	Characters []struct {
 		ID       string `json:"id"`
 		Name     string `json:"name"`
@@ -57,7 +58,7 @@ func (g game) toLetsRoll() (letsroll.Game, error) {
 	if err != nil {
 		return letsroll.Game{}, fmt.Errorf("membership: game id %q is not a number", g.ID)
 	}
-	return letsroll.Game{ID: id, Name: g.Name, AmGM: g.AmGM}, nil
+	return letsroll.Game{ID: id, Name: g.Name, AmGM: g.AmGM, GMSub: g.GMSub}, nil
 }
 
 // FetchGame answers the game if u is in it, else letsroll.ErrForbidden.

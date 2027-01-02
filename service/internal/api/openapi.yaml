@@ -23,6 +23,11 @@ info:
       be reached to check a token, the answer is a 503 with `error`
       `temporarily_unavailable`: keep the token and try again.
 
+    **Closed to strangers.** While Party Treasure isn't open to everyone, a user
+    whose token's `apps` claim doesn't list `party-treasure` gets a 403
+    `{"error": "not_open", "app": "party-treasure"}` from every route but the two
+    for invite links.
+
     A scope never grants more than the user has: the role checks (GM of the
     Let's Roll game, member of it, or the player of a character) apply to both kinds.
 
@@ -503,6 +508,12 @@ paths:
         the caller plays from `name` and `client_ulid` (its id, so a retry is a
         200). Claiming one the caller already holds returns it; one someone else
         holds is a 409; an NPC, which lookup never offers, is a 404. Token failures are a 404, as in lookup.
+
+        While Party Treasure isn't open to everyone, joining from its own page also
+        lets the caller into it, before the claim. A 403 `invite_refused` means it
+        can't take new people by invite; a 503 `invite_failed` means that couldn't be
+        done just now, and the link is still good. An API token can't let anyone in:
+        without the app it gets `not_open`.
       x-scopes: [pt.write]
       requestBody:
         required: true
@@ -524,6 +535,9 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
+        "503":
+          description: "`invite_failed`: the caller couldn't be let in just now. Nothing was claimed; try again. Or an AuthError, `temporarily_unavailable`."
+          content: { application/json: { schema: { anyOf: [{ $ref: "#/components/schemas/AuthError" }, { $ref: "#/components/schemas/Error" }] } } }
 
   /api/party/parties/{gameID}/treasure:
     parameters: [{ $ref: "#/components/parameters/gameID" }]
@@ -848,8 +862,8 @@ components:
     BadRequest: { description: The request is invalid, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
     Unauthorized: { description: No valid access token, content: { application/json: { schema: { $ref: "#/components/schemas/AuthError" } } } }
     Forbidden:
-      description: "Not allowed (not the GM, not a member, not your character): an Error. Or an API token without the scope: an AuthError with error insufficient_scope."
-      content: { application/json: { schema: { anyOf: [{ $ref: "#/components/schemas/AuthError" }, { $ref: "#/components/schemas/Error" }] } } }
+      description: "Not allowed (not the GM, not a member, not your character): an Error. Or an API token without the scope: an AuthError with error insufficient_scope. Or the app is closed to this user: a NotOpen."
+      content: { application/json: { schema: { anyOf: [{ $ref: "#/components/schemas/NotOpen" }, { $ref: "#/components/schemas/AuthError" }, { $ref: "#/components/schemas/Error" }] } } }
     NotFound: { description: Not found, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
     Conflict:
       description: "The state changed underneath you (a stale trade, an item already sold, not enough coins), or the client_ulid was used for something else. Reload and retry."
@@ -862,6 +876,13 @@ components:
       required: [error]
       properties:
         error: { type: string }
+    NotOpen:
+      type: object
+      description: Party Treasure isn't open to this user yet.
+      required: [error, app]
+      properties:
+        error: { type: string, const: not_open }
+        app: { type: string, const: party-treasure }
     AuthError:
       type: object
       description: An auth failure (RFC 6750 codes). The body is the contract; the WWW-Authenticate header may be renamed in transit.

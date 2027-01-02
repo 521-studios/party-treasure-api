@@ -111,3 +111,25 @@ func TestGameSource(t *testing.T) {
 		}
 	}
 }
+
+func TestInviter(t *testing.T) {
+	var got []string
+	var issuer *httptest.Server
+	issuer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			got = append(got, r.FormValue("scope"))
+			_, _ = w.Write([]byte(`{"access_token":"svc","expires_in":300}`))
+		case "/apps/invited":
+			got = append(got, r.Header.Get("Authorization"))
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			_, _ = w.Write([]byte(`{"token_endpoint":"` + issuer.URL + `/token"}`))
+		}
+	}))
+	defer issuer.Close()
+	creds := `{"client_id":"party-treasure-staging","client_secret":"x"}`
+	if err := inviter(fakeSecrets{&creds}, issuer.URL, "staging").Invite(context.Background(), "p", "gm"); err != nil || strings.Join(got, ",") != "apps:invite,Bearer svc" {
+		t.Fatalf("%v, got %v", err, got)
+	}
+}

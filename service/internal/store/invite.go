@@ -169,25 +169,34 @@ func (s *Store) withMembership(ctx context.Context, partyID, sub, charID string,
 	return s.transact(ctx, charWrite, s.put(row, old))
 }
 
-// ClaimCharacter gives an unowned character to sub. Claiming one sub already
-// holds returns it unchanged; one someone else holds is ErrConflict.
-func (s *Store) ClaimCharacter(ctx context.Context, partyID, id, sub string) (model.Character, error) {
+// Claimable reads a character sub may claim, or already holds, and its row. One
+// someone else holds is ErrConflict.
+func (s *Store) Claimable(ctx context.Context, partyID, id, sub string) (model.Character, map[string]types.AttributeValue, error) {
 	cur, err := s.getPayload(ctx, key(partyID, charSK(id)))
 	if err != nil {
-		return model.Character{}, err
+		return model.Character{}, nil, err
 	}
 	c, err := decodePayload[model.Character](cur)
 	if err != nil {
-		return model.Character{}, err
+		return model.Character{}, nil, err
 	}
-	if c.OwnerSub == sub {
-		return c, nil
+	switch {
+	case c.OwnerSub == sub:
+		return c, cur, nil
+	case c.NPC:
+		return model.Character{}, nil, ErrNotFound // not offered by the link, so not there
+	case c.OwnerSub != "":
+		return model.Character{}, nil, ErrConflict
 	}
-	if c.NPC {
-		return model.Character{}, ErrNotFound // not offered by the link, so not there
-	}
-	if c.OwnerSub != "" {
-		return model.Character{}, ErrConflict
+	return c, cur, nil
+}
+
+// ClaimCharacter gives an unowned character to sub. Claiming one sub already
+// holds returns it unchanged; one someone else holds is ErrConflict.
+func (s *Store) ClaimCharacter(ctx context.Context, partyID, id, sub string) (model.Character, error) {
+	c, cur, err := s.Claimable(ctx, partyID, id, sub)
+	if err != nil || c.OwnerSub == sub {
+		return c, err
 	}
 	c.OwnerSub = sub
 	it, err := withPayload(key(partyID, charSK(id)), c)

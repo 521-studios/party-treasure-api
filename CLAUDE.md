@@ -14,7 +14,8 @@ party-treasure-api/
 │   ├── cmd/forget/           # one person's data: lists it; -delete erases it (oh8o9.3.5)
 │   └── internal/
 │       ├── api/              # NewRouter + handlers (routes under /api/party)
-│       ├── auth/             # OIDC bearer-token verification (JWKS)
+│       ├── auth/             # OIDC bearer-token verification (JWKS), and other services' tokens
+│       ├── invited/          # tells auth-service someone accepted an invite (closed app)
 │       ├── letsroll/         # lets-roll /api/v1: create a game; game checks when MEMBERSHIP is off
 │       ├── membership/       # membership-service: who GMs a game, who plays in it, my games
 │       ├── model/            # ContentRef, Party, Item, LedgerEntry, MaskItemFor
@@ -48,6 +49,17 @@ accepted beside `OIDC_AUDIENCE`, and only those tokens are scope-checked: `pt.re
 GET/HEAD, `pt.write` for the rest (403 otherwise). With `MEMBERSHIP` off their
 forwarded checks need lets-roll to accept that audience too (8l2c.4), which it does except for the
 games list: `GET /api/party/games` is then a 502 for a PAT.
+
+Closed to strangers (04mpl.8, `internal/api/access.go`; 521-architect admin-app.md §3): a user's token lists the apps they
+can see (`apps` claim). Without `party-treasure`, every bearer route is a 403 `not_open` (`requireOpen`; a new route goes in
+that group) except `invites/*` and `POST /access`. Encounter Builder's SigV4 calls aren't checked. Two ways in, each one call
+to auth-service (`/apps/invited`, PT's service token, scope `apps:invite`): claiming through an invite link (the call comes
+before the claim, naming the party's `gm_sub`), and `POST /access`, which the page asks before its closed page: a player in an
+unarchived Let's Roll game that uses PT (`store.GameInUse`) is let in, naming the GM membership-service answers
+(`letsroll.Game.GMSub`, never sent to a page). Only the page's own token makes the call, not a PAT or an `act` token.
+auth-service must put out the claim before this deploys; going back, this API goes first.
+`GET /games/{id}/in-use` answers Let's Roll's server (service token in `X-Service-Token`, scope `pt:game-use`, aud
+`party-treasure-<ENV>-svc`).
 
 `GET /api/party/games` (my games) and `/parties/{id}/members` (a game's roster) serve the web from
 the same source; players' subs are never sent, only `mine`.

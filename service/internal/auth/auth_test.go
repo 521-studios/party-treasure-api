@@ -714,3 +714,104 @@ func TestActor(t *testing.T) {
 		}
 	}
 }
+
+// What the page and the handlers need to know of a token while the app is closed.
+func TestMiddleware_Access(t *testing.T) {
+	tp := newTestProvider(t)
+	defer tp.close()
+	const apiAud = "party-treasure-test-api"
+	v, err := NewVerifier(context.Background(), Config{Issuer: tp.issuer, Audience: tp.audience, APIAudience: apiAud})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name     string
+		build    func(b *jwt.Builder) *jwt.Builder
+		has, own bool
+	}{
+		{"no claim", nil, false, true},
+		{"listed", func(b *jwt.Builder) *jwt.Builder { return b.Claim("apps", []string{"lets-roll", "party-treasure"}) }, true, true},
+		{"only a feature", func(b *jwt.Builder) *jwt.Builder { return b.Claim("apps", []string{"party-treasure/trades"}) }, false, true},
+		{"not a list", func(b *jwt.Builder) *jwt.Builder { return b.Claim("apps", "party-treasure") }, false, true},
+		{"odd entries", func(b *jwt.Builder) *jwt.Builder { return b.Claim("apps", []any{1, "party-treasure"}) }, true, true},
+		{"acting as someone", func(b *jwt.Builder) *jwt.Builder { return b.Claim("act", map[string]string{"sub": "9"}) }, false, false},
+		{"a malformed act", func(b *jwt.Builder) *jwt.Builder { return b.Claim("act", "9") }, false, false},
+		{"a personal token", func(b *jwt.Builder) *jwt.Builder {
+			return b.Audience([]string{apiAud}).Claim("scope", ScopeRead).Claim("apps", []string{"party-treasure"})
+		}, true, false},
+	} {
+		var a Access
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("X-Access-Token", tp.mint(t, c.build))
+		rec := httptest.NewRecorder()
+		v.Middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { a = AccessFrom(r.Context()) })).ServeHTTP(rec, req)
+		if rec.Code != 200 || a.Has("party-treasure") != c.has || a.OwnPage != c.own {
+			t.Errorf("%s: %d %+v, want has %v own %v", c.name, rec.Code, a, c.has, c.own)
+		}
+	}
+	if a := AccessFrom(context.Background()); a.Has("party-treasure") || a.OwnPage {
+		t.Errorf("no token: %+v", a)
+	}
+}
+
+func TestServiceMiddleware(t *testing.T) {
+	tp := newTestProvider(t)
+	defer tp.close()
+	const aud, scope = "party-treasure-test-svc", "pt:game-use"
+	h := tp.verifier(t).ServiceMiddleware(aud, scope)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if Subject(r.Context()) != "" {
+			t.Error("a client was taken for a user")
+		}
+	}))
+	good := func(b *jwt.Builder) *jwt.Builder {
+		return b.Subject("lets-roll-test").Audience([]string{aud}).Claim("scope", "x "+scope).Expiration(time.Now().Add(5 * time.Minute))
+	}
+	for _, c := range []struct {
+		name  string
+		build func(b *jwt.Builder) *jwt.Builder
+		want  int
+	}{
+		{"good", good, 200},
+		{"another audience", func(b *jwt.Builder) *jwt.Builder { return good(b).Audience([]string{"party-treasure-prod-svc"}) }, 401},
+		{"two audiences", func(b *jwt.Builder) *jwt.Builder { return good(b).Audience([]string{aud, tp.audience}) }, 401},
+		{"no audience", func(b *jwt.Builder) *jwt.Builder { return good(b).Audience(nil) }, 401},
+		{"the page's token", nil, 401},
+		{"a personal token", func(b *jwt.Builder) *jwt.Builder { return good(b).Audience([]string{"party-treasure-test-api"}) }, 401},
+		{"another scope", func(b *jwt.Builder) *jwt.Builder { return good(b).Claim("scope", scope+"x") }, 401},
+		{"no scope", func(b *jwt.Builder) *jwt.Builder { return good(b).Claim("scope", "") }, 401},
+		{"an ID token", func(b *jwt.Builder) *jwt.Builder { return good(b).Claim("azp", "x") }, 401},
+		{"acting", func(b *jwt.Builder) *jwt.Builder { return good(b).Claim("act", map[string]string{"sub": "9"}) }, 401},
+		{"expired", func(b *jwt.Builder) *jwt.Builder { return good(b).Expiration(time.Now().Add(-time.Minute)) }, 401},
+		{"long-lived", func(b *jwt.Builder) *jwt.Builder { return good(b).Expiration(time.Now().Add(time.Hour)) }, 401},
+		{"another issuer", func(b *jwt.Builder) *jwt.Builder { return good(b).Issuer("https://evil.test") }, 401},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set(ServiceTokenHeader, tp.mint(t, c.build))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != c.want {
+			t.Errorf("%s: %d, want %d", c.name, rec.Code, c.want)
+		}
+	}
+	// It rides in its own header only, and must be there. A token with no exp is refused.
+	noExp := jwt.New()
+	for k, val := range map[string]any{"iss": tp.issuer, "aud": aud, "scope": scope, "sub": "lets-roll-test"} {
+		_ = noExp.Set(k, val)
+	}
+	signed, err := jwt.Sign(noExp, jwt.WithKey(jwa.RS256, tp.signKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, hdr := range map[string][2]string{
+		"none": {"X-Other", "x"}, "in the user's header": {"X-Access-Token", tp.mint(t, good)},
+		"not a token": {ServiceTokenHeader, "x"}, "no exp": {ServiceTokenHeader, string(signed)},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set(hdr[0], hdr[1])
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 401 {
+			t.Errorf("%s: %d, want 401", name, rec.Code)
+		}
+	}
+}

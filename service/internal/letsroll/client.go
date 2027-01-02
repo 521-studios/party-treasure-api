@@ -47,6 +47,9 @@ type Game struct {
 	ID   int    `json:"id"` // lets-roll game ids are integers
 	Name string `json:"name"`
 	AmGM bool   `json:"am_gm"`
+	// GMSub is who GMs it, from membership-service's read of one game only. Never
+	// sent to a page, so never in JSON.
+	GMSub string `json:"-"`
 }
 
 // FetchGame calls GET /api/v1/games/:id as the user (forwarding their bearer).

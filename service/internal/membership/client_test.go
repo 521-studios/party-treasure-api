@@ -29,14 +29,14 @@ func serve(t *testing.T, status int, body string) (*Client, *http.Request) {
 	return New(srv.URL+"/", tokens{}), got
 }
 
-const vaults = `{"id":"3","name":"Vaults","am_gm":true,"characters":[
+const vaults = `{"id":"3","name":"Vaults","am_gm":true,"gm_sub":"7","characters":[
 	{"id":"11","name":"Ezren","owner_sub":"7","username":"ann","position":1},
 	{"id":"12","name":"Kyra","owner_sub":"01JF","username":"bo","position":null}]}`
 
 func TestFetchGameAndMembers(t *testing.T) {
 	c, got := serve(t, 200, vaults)
 	g, err := c.FetchGame(context.Background(), user, "3")
-	if err != nil || g != (letsroll.Game{ID: 3, Name: "Vaults", AmGM: true}) {
+	if err != nil || g != (letsroll.Game{ID: 3, Name: "Vaults", AmGM: true, GMSub: "7"}) {
 		t.Fatalf("game = %+v, %v", g, err)
 	}
 	if got.URL.Path != "/api/membership/games/3" || got.URL.Query().Get("on_behalf_of") != "u 7" || got.Header.Get("X-Service-Token") != "svc" {

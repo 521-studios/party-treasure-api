@@ -156,7 +156,7 @@ func (h *handler) requireReleaseAuth(next http.Handler) http.Handler {
 		// this route (it's outside the group), so verify the bearer here, then do
 		// the GM membership check. Tests seed a verified token on the context and
 		// leave cfg.Auth nil, so skip straight to the GM check in that case.
-		gmGate := h.requireGM(next)
+		gmGate := requireOpen(h.requireGM(next))
 		if h.cfg.Auth != nil {
 			h.cfg.Auth.Middleware(gmGate).ServeHTTP(w, r)
 			return

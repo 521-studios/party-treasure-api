@@ -13,9 +13,13 @@ import (
 )
 
 // internal reports routes that are served but never public API, so never in the
-// spec (public-api.md §1). PT has none today: POST /releases is public (the GM
+// spec (public-api.md §1). POST /releases is public (the GM
 // adding treasure); its encounter-builder SigV4 caller is just undocumented.
-func internal(op string) bool { return op == "GET /api/party/parties/{gameID}/gm" } // EB's SigV4 GM check
+func internal(op string) bool {
+	return op == "GET /api/party/parties/{gameID}/gm" || // EB's SigV4 GM check
+		op == "GET /api/party/games/{gameID}/in-use" || // Let's Roll's server, for its menu
+		op == "POST /api/party/access" // our own page's: a script is always told no
+}
 
 // specOperations reads "METHOD /path" from openapi.yaml's paths section. A line
 // scan, not a YAML parser: paths sit at two spaces, methods at four.
@@ -48,7 +52,7 @@ func TestOpenAPICoversEveryRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, lr := testDeps()
-	router := NewRouter(Config{Auth: v, Env: "test", Store: st, LetsRoll: lr})
+	router := NewRouter(Config{Auth: v, Env: "test", Store: st, LetsRoll: lr, Invited: &fakeInviter{}})
 
 	spec := specOperations(t)
 	served := map[string]bool{}

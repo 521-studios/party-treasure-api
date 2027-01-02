@@ -111,6 +111,21 @@ func (s *Source) Token(ctx context.Context) (string, error) {
 	return s.tok, nil
 }
 
+// Drop forgets tok, which the service it was for refused, so the next Token fetches
+// a new one. A newer token is kept.
+func (s *Source) Drop(ctx context.Context, tok string) error {
+	select {
+	case s.sem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-s.sem }()
+	if s.tok == tok {
+		s.tok = ""
+	}
+	return nil
+}
+
 // discover reads token_endpoint from the issuer's OIDC discovery document.
 func (s *Source) discover(ctx context.Context) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.issuer+"/.well-known/openid-configuration", nil)
